@@ -1,0 +1,145 @@
+# Milestone 0 spike. Every image is pinned; versions are recorded in ADR-0001.
+name: ledgerlake-spike
+
+services:
+  source-db:
+    image: postgres:18.7
+    # wal_level=logical is what lets Debezium read row changes from the WAL.
+    command: ["postgres", "-c", "wal_level=logical"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${SOURCE_DB_SUPERUSER_PASSWORD}
+      POSTGRES_DB: ledger
+    ports:
+      - "${SOURCE_DB_PORT}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ledger"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - source-db-data:/var/lib/postgresql
+
+  kafka-volume-init:
+    # The Kafka image runs as uid 1000 and has no data directory, so Docker
+    # creates the named volume owned by root and the broker cannot write to it.
+    # This one-shot container hands the volume to uid 1000.
+    image: apache/kafka-native:4.4.0
+    user: root
+    entrypoint: ["chown", "1000:1000", "/var/lib/kafka/data"]
+    restart: "no"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+
+  kafka:
+    image: apache/kafka-native:4.4.0
+    depends_on:
+      kafka-volume-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:29093"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT"
+      # Two listeners: containers use kafka:19092, the host uses localhost.
+      KAFKA_LISTENERS: "CONTROLLER://:29093,PLAINTEXT://:19092,PLAINTEXT_HOST://:9092"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:19092,PLAINTEXT_HOST://localhost:${KAFKA_PORT}"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # A topic that does not exist is an error, not something to create silently.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: "/var/lib/kafka/data"
+    ports:
+      - "${KAFKA_PORT}:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+
+  silo:
+    image: pgsty/silo:RELEASE.2026-12-26T00-00-00Z
+    command: ["server", "/data", "--address", ":${SILO_PORT}"]
+    environment:
+      MINIO_ROOT_USER: ${SILO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${SILO_ROOT_PASSWORD}
+    ports:
+      - "${SILO_PORT}:${SILO_PORT}"
+    networks:
+      default:
+        # The same name resolves to this container inside the network and to
+        # 127.0.0.1 on the host, so one S3 endpoint works in both places.
+        aliases: ["silo.localhost"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:${SILO_PORT}/minio/health/live"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - silo-data:/data
+
+  catalog-db:
+    image: postgres:18.7
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${CATALOG_DB_PASSWORD}
+      POSTGRES_DB: catalog
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d catalog"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - catalog-db-data:/var/lib/postgresql
+
+  lakekeeper-migrate:
+    image: quay.io/lakekeeper/catalog:v0.15.3
+    command: ["migrate"]
+    restart: "no"
+    environment: &lakekeeper-env
+      LAKEKEEPER__PG_ENCRYPTION_KEY: ${LAKEKEEPER_ENCRYPTION_KEY}
+      LAKEKEEPER__PG_DATABASE_URL_READ: postgresql://postgres:${CATALOG_DB_PASSWORD}@catalog-db:5432/catalog
+      LAKEKEEPER__PG_DATABASE_URL_WRITE: postgresql://postgres:${CATALOG_DB_PASSWORD}@catalog-db:5432/catalog
+    depends_on:
+      catalog-db:
+        condition: service_healthy
+
+  lakekeeper:
+    image: quay.io/lakekeeper/catalog:v0.15.3
+    command: ["serve"]
+    environment: *lakekeeper-env
+    ports:
+      - "${LAKEKEEPER_PORT}:8181"
+    healthcheck:
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 2s
+      timeout: 10s
+      retries: 30
+    depends_on:
+      lakekeeper-migrate:
+        condition: service_completed_successfully
+      silo:
+        condition: service_healthy
+
+  debezium:
+    image: quay.io/debezium/server:3.8.0.Final
+    # Started by hand, after the replication slot exists (SPEC.md, dev up step 7).
+    profiles: ["capture"]
+    environment:
+      SOURCE_DB_CDC_PASSWORD: ${SOURCE_DB_CDC_PASSWORD}
+    volumes:
+      - ./debezium/application.properties:/debezium/config/application.properties:ro
+      - debezium-data:/debezium/data
+    depends_on:
+      source-db:
+        condition: service_healthy
+
+volumes:
+  source-db-data:
+  kafka-data:
+  silo-data:
+  catalog-db-data:
+  debezium-data:
