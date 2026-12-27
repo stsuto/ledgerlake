@@ -127,6 +127,7 @@ def main() -> None:
         print(con.sql(f"SELECT * FROM lake.silver.spike_accounts AT (VERSION => {r2}) ORDER BY id"))
     except duckdb.Error as error:
         print(f"DuckDB could not read the branch snapshot: {type(error).__name__}: {error}")
+        failures.append("DuckDB could not read the branch-only snapshot")
     print("the fallback: a PyIceberg scan by snapshot id, handed to DuckDB as an Arrow table:")
     branch_arrow = cat.load_table(TABLE).scan(snapshot_id=r2).to_arrow()
     print(duckdb.sql("SELECT count(*) AS rows, sum(balance_minor) AS total FROM branch_arrow"))

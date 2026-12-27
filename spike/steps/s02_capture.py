@@ -118,8 +118,12 @@ def main() -> None:
             try:
                 conn.execute("LOCK TABLE journal_entries, journal_lines, accounts IN SHARE MODE")
                 print(f"{role}: LOCK TABLE ... IN SHARE MODE succeeded")
+                if role != "ledger_run":
+                    failures.append(f"{role} could take the checkpoint's locks")
             except psycopg.errors.InsufficientPrivilege as error:
                 print(f"{role}: {error.diag.message_primary}")
+                if role == "ledger_run":
+                    failures.append("ledger_run could not take the checkpoint's locks")
             conn.rollback()
 
     heading("E. what reached Kafka")

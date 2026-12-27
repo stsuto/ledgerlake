@@ -20,7 +20,7 @@ The spike had to choose between real alternatives in seven places.
 | Debezium runtime | Debezium Server; Kafka Connect | Debezium Server | One container, and question 3 passed: it delivers the transaction topic through its Kafka sink |
 | How a client on the host reaches object storage | Run every client in a container; add a hosts-file entry; use a `*.localhost` name | `silo.localhost` | See "Other findings", item 1. It needs no change to the machine |
 | Python version | 3.13, 3.14 | 3.13 | Every pinned package installed on it here. 3.14 was not tried |
-| How the audit reads a branch | DuckDB through the catalog, by snapshot id; PyIceberg scan handed to DuckDB as Arrow | PyIceberg scan, as the spec assumed | Both work (question 7). The scan keeps the gate independent of the DuckDB Iceberg extension, which cannot be pinned (question 9) |
+| How the audit reads a branch | DuckDB through the catalog, by snapshot id; PyIceberg scan handed to DuckDB as Arrow | PyIceberg scan, as the spec assumed | Both work (question 7). The scan keeps the gate independent of the DuckDB Iceberg extension, which is awkward to pin (question 9) |
 | Kafka data directory | Run the broker as root; a one-shot container that fixes the volume's owner | One-shot container | Keeps the image's own non-root user |
 | Published ports | All interfaces; loopback only | Loopback (`127.0.0.1`) | The stack has local-only passwords and a catalog without authentication. Found by the verifier |
 
@@ -44,7 +44,7 @@ The spike had to choose between real alternatives in seven places.
 | psycopg | 3.3.11 | PyPI, with the `binary` extra | |
 | uv | 0.13.1 | on this machine | |
 
-Sizes are from `docker image inspect`. `docker image ls` shows the unpacked size, which is larger: 2.24 GB for Debezium Server. All 31 resolved Python packages are locked in `spike/uv.lock`.
+The digests and sizes are in `spike/out/s06_images.txt`, from `uv run --env-file .env python steps/s06_measure.py images`. Sizes are as `docker image inspect` reports them. `docker image ls` shows the unpacked size, which is larger: 2.24 GB for Debezium Server. All 31 resolved Python packages are locked in `spike/uv.lock`.
 
 The registries were queried on 2026-12-27. They confirm the first review's findings: `minio/minio` on Docker Hub returns 404, the `minio/minio` and `redpanda-data/redpanda` repositories on GitHub are archived, and `pgsty/silo` and `lakekeeper/lakekeeper` are active.
 
@@ -305,7 +305,7 @@ What does work, as the second block shows: the three extension files that are al
 
 The gate does not depend on the extension at all (section 2). Only reading published tables through the catalog does.
 
-**10. How much memory does the full stack need, and how long does it take to start? About 1.6 GiB when busy, and 20 to 35 seconds.**
+**10. How much memory does the full stack need, and how long does it take to start? About 1.6 GiB when busy, and between 20 and 70 seconds.**
 
 Commands: `uv run --env-file .env python steps/s06_measure.py start` on a stopped stack, and `uv run --env-file .env python steps/s06_measure.py memory` after step 5.
 
@@ -328,7 +328,7 @@ spike stack total                    1552 MiB
 30 containers use 5324 MiB of the 15781 MiB given to Docker
 ```
 
-The start time varied between 20.7 and 34.2 seconds over four runs on this machine, with the images already pulled. The memory figures were taken after the 200,000-line transaction, so they are a busy state; the verifier measured about 810 MiB on a lightly used stack. Debezium Server is more than half of the memory and of the image size.
+The start time varies a lot on this machine, with the images already pulled: the builder's four runs took between 20.7 and 34.2 seconds, of which only the last is in `spike/out/`, and the verifier's run took 69.7 seconds. The memory figures were taken after the 200,000-line transaction, so they are a busy state; the verifier measured about 810 MiB on a lightly used stack. Debezium Server is more than half of the memory and of the image size.
 
 The stack fits beside the owner's other containers without stopping any of them. By these numbers it should also fit a standard GitHub runner (16 GB of memory, 14 GB of disk), but that is arithmetic: nothing has run on Linux yet.
 
@@ -351,7 +351,7 @@ ledger_app: permission denied for table journal_entries
 6. **PyArrow creates a bucket only with `allow_bucket_creation=True`.**
 7. **Debezium Server needs about 10 seconds to start streaming,** and `s02` therefore waits for the END marker it expects, with a limit.
 8. **On Windows, `localhost` resolves to `::1` first.** With the ports published on `127.0.0.1` only, the Kafka client failed and every other client stalled for seconds. Host clients and Kafka's advertised address use `127.0.0.1`.
-9. **Every step exits non-zero when an expectation fails.** The first version only printed the failure; the verifier showed that `s04` still exited 0 with the ancestor check removed.
+9. **Each step exits non-zero when one of the answers it checks fails.** The first version only printed the failure; the verifier showed that `s04` still exited 0 with the ancestor check removed. The checks cover the answers in this record. They are not a test suite.
 
 ### What the verifier added
 
@@ -362,7 +362,7 @@ These come from the verifier's own runs in a fresh clone. The output is in its r
 | The whole spike from a clean clone | All ten answers reproduced |
 | The conflict and kill steps, 20 times each | Both conflicts rejected every time; the counts agreed every time |
 | Debezium started with no slot | **Debezium created the slot itself.** The twelve platform accounts never reached Kafka, and nothing reported an error |
-| A wrong `slot.name` | Debezium created a second slot under that name |
+| A wrong `slot.name` | Debezium created a second slot under that name. `s02` then failed because no END marker arrived, so this run did not lose rows silently |
 | Debezium killed three times in one transaction | Counts right |
 | A graceful `docker stop` in the middle of a transaction | Counts right |
 | Debezium killed and its offset file deleted | Counts right, but **two BEGIN markers** for the transaction |
@@ -371,7 +371,7 @@ These come from the verifier's own runs in a fresh clone. The output is in its r
 | The ancestor check removed | The stale run was published and rows disappeared |
 | The snapshot properties removed | The second bronze batch failed |
 
-Two of these change what later milestones must do. A missing or misnamed slot loses rows silently, so milestone 2 needs a check that the configured slot existed before Debezium started. And a transaction can have more than one BEGIN marker, so nothing may count BEGIN markers; the spec's completeness rule already uses only the END marker.
+Two of these change what later milestones must do. A missing slot loses rows silently: the only trace in Debezium's log is an INFO line saying that it is creating the slot. A misnamed slot would do the same if Debezium were already streaming when the rows are written. Milestone 2 therefore needs a check that the configured slot existed before Debezium started. Debezium's log also names an "offset mismatch strategy", `no_validation` by default, under which "slot recreation is not detected"; that setting is worth reading up on for the same check. And a transaction can have more than one BEGIN marker, so nothing may count BEGIN markers; the spec's completeness rule already uses only the END marker.
 
 ## 4. Consequences
 
@@ -385,7 +385,7 @@ Two of these change what later milestones must do. A missing or misnamed slot lo
 Not covered by the spike, on purpose or by its limits:
 
 - The kill experiment picks its moment by watching the topic. It passed in every run, four by the builder and more than twenty by the verifier, but only the last builder run is in `spike/out/`. It is not a repeatable test; the crash tests of milestones 2 and 3a are.
-- The builder tried one kind of kill. The verifier tried five more (see above). A wrong publication name was not tried by either.
+- The builder tried one kind of kill. The verifier tried four more (see above). A wrong publication name was not tried by either.
 - The bronze step is one batch in a script. The real writer, its exit paths and two writers at once are milestone 2.
 - In the spike `ledger_owner` shares the superuser's password, and the `replica` sessions run as `postgres`.
 - The SeaweedFS and Kafka Connect alternatives were not run.

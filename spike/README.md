@@ -31,7 +31,7 @@ docker compose --profile capture down -v
 
 `s06_measure.py start` needs a stopped stack. It does three things and times each: `docker compose up -d --wait`, `steps/s01_setup.py`, and `docker compose --profile capture up -d debezium`. You can run those three by hand instead.
 
-Every step exits non-zero if something it expects does not hold. The last command removes every volume. Always remove them together: the offsets stored in the bronze table refer to the events in Kafka's volume.
+Each step exits non-zero when one of the answers it checks fails. The last command removes every volume. Always remove them together: the offsets stored in the bronze table refer to the events in Kafka's volume.
 
 | Step | Shows |
 | --- | --- |
@@ -40,7 +40,7 @@ Every step exits non-zero if something it expects does not hold. The last comman
 | `s03_bronze.py` | Events appended to an Iceberg table together with their Kafka offsets; the offsets read back; the table read by DuckDB; the DuckDB extension files loaded by path |
 | `s04_branch_publish.py` | Append and upsert to a branch, the publish step, two rejected conflicts, what goes wrong without the ancestor check, and why bronze has no commit retries |
 | `s05_kill_debezium.py` | Debezium killed in the middle of a 200,000-line transaction, and the counts afterwards |
-| `s06_measure.py` | Start time, and memory of the stack and of everything in Docker |
+| `s06_measure.py` | Start time, memory of the stack and of everything in Docker, and (`images`) the digest and size of every pinned image |
 
 ## If a port is taken
 

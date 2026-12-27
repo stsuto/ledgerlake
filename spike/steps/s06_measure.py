@@ -4,6 +4,7 @@ Answers spike question 10.
 
     python steps/s06_measure.py start     from a stopped stack: start it, set it up, start Debezium
     python steps/s06_measure.py memory    memory of the running stack, and of everything in Docker
+    python steps/s06_measure.py images    tag, digest and size of every image in compose.yaml
 
 `start` replaces the first three commands of the README (compose up, s01_setup, Debezium).
 """
@@ -82,11 +83,20 @@ def measure_memory() -> None:
     print(f"{len(usages)} containers use {sum(mebibytes(u) for u in usages):.0f} MiB of the {limit:.0f} MiB given to Docker")
 
 
+def list_images() -> None:
+    heading("images in compose.yaml")
+    for image in sorted(set(compose("config", "--images").split())):
+        digest, size = run("docker", "image", "inspect", image, "--format", "{{index .RepoDigests 0}} {{.Size}}").split()
+        print(f"{image:<44} {digest.split('@')[1][:19]}  {int(size) / 1e6:.0f} MB")
+
+
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "start":
         measure_start()
     elif mode == "memory":
         measure_memory()
+    elif mode == "images":
+        list_images()
     else:
         raise SystemExit(__doc__)
