@@ -1,0 +1,8 @@
+ledgerlake-spike-catalog-db-1	126.1MiB / 15.41GiB	1.04%
+ledgerlake-spike-debezium-1	930.1MiB / 15.41GiB	2.31%
+ledgerlake-spike-kafka-1	257.8MiB / 15.41GiB	4.35%
+ledgerlake-spike-lakekeeper-1	30.55MiB / 15.41GiB	7.51%
+ledgerlake-spike-silo-1	185.7MiB / 15.41GiB	7.42%
+ledgerlake-spike-source-db-1	184.4MiB / 15.41GiB	7.78%
+spike stack total: 1719 MiB
+all 35 running containers on this machine: 6261 MiB of 15782 MiB given to Docker

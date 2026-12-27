@@ -1,0 +1,73 @@
+
+=== question 6: does an empty append create a first snapshot?
+new table: current snapshot = None
+after an append of 0 rows, reloaded from the catalog: current snapshot = 6846071162293170454
+  operation=append, total-records=0
+
+=== run 1: append to a branch, main untouched, then publish
+main      -> snapshot 6846071162293170454 (still the empty one: True), ids []
+audit_run1 -> snapshot 5895423056122443355, ids [1, 2]
+published: main -> 5895423056122443355, ids [1, 2]
+
+=== question 1: upsert with a branch argument
+upsert(branch='audit_run2'): rows_updated=1, rows_inserted=1
+audit_run2: [{'id': 1, 'code': 'BANK_CASH', 'balance_minor': 0}, {'id': 2, 'code': 'FEE_REVENUE', 'balance_minor': 500}, {'id': 3, 'code': 'SUSPENSE', 'balance_minor': 70}]
+main:       [{'id': 1, 'code': 'BANK_CASH', 'balance_minor': 0}, {'id': 2, 'code': 'FEE_REVENUE', 'balance_minor': 0}]
+
+=== question 7: DuckDB reads a snapshot that exists only on a branch
+main, through the catalog:
+┌───────┬─────────────┬───────────────┐
+│  id   │    code     │ balance_minor │
+│ int64 │   varchar   │     int64     │
+├───────┼─────────────┼───────────────┤
+│     1 │ BANK_CASH   │             0 │
+│     2 │ FEE_REVENUE │             0 │
+└───────┴─────────────┴───────────────┘
+
+AT (VERSION => 9182666238938982689), the head of audit_run2:
+┌───────┬─────────────┬───────────────┐
+│  id   │    code     │ balance_minor │
+│ int64 │   varchar   │     int64     │
+├───────┼─────────────┼───────────────┤
+│     1 │ BANK_CASH   │             0 │
+│     2 │ FEE_REVENUE │           500 │
+│     3 │ SUSPENSE    │            70 │
+└───────┴─────────────┴───────────────┘
+
+the fallback: a PyIceberg scan by snapshot id, handed to DuckDB as an Arrow table:
+┌───────┬────────┐
+│ rows  │ total  │
+│ int64 │ int128 │
+├───────┼────────┤
+│     3 │    570 │
+└───────┴────────┘
+
+published run 2: main ids [1, 2, 3]
+
+=== question 5, part 1: two runs branch from the same main; the second publish is stale
+run A published: main ids [1, 2, 3, 10]
+run B rejected by the ancestor check: main (1564674169111122020) is not an ancestor of the target (8966594661363282163)
+main ids after the rejection: [1, 2, 3, 10]
+
+=== question 5, part 2: main moves between the load and the commit
+run D rejected by the catalog: CommitFailedException: CatalogCommitConflicts: CatalogCommitConflicts, context: { expected: 1564674169111122020, found: 3781737194059195325 } => Requirement failed: Branch or tag `main`'s snapshot has changed
+main ids after the rejection: [1, 2, 3, 10, 30]
+
+=== why the ancestor check is ours: set_current_snapshot alone accepts a stale branch
+main ids before: [1, 2, 3, 10, 30]
+main ids after set_current_snapshot(run B's snapshot) with no check: [1, 2, 3, 20]
+rows that silently disappeared from main: [10, 30]
+
+=== why a run only writes to a branch it just created
+append to a branch that does not exist: new snapshot 3828598110001382242, parent = None, ids [99]
+
+=== branches at the end
+  audit_a: branch -> 1564674169111122020
+  audit_b: branch -> 8966594661363282163
+  audit_c: branch -> 3781737194059195325
+  audit_d: branch -> 2978614445488682329
+  audit_never_created: branch -> 3828598110001382242
+  audit_run1: branch -> 5895423056122443355
+  audit_run2: branch -> 9182666238938982689
+  main: branch -> 8966594661363282163
+after remove_branch('audit_run1'): ['audit_a', 'audit_b', 'audit_c', 'audit_d', 'audit_never_created', 'audit_run2', 'main']; snapshot 5895423056122443355 still in metadata: True

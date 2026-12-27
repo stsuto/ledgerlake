@@ -1,0 +1,23 @@
+
+=== one source transaction: an entry with 200,000 lines and two account updates
+committed txid 780: 200,003 events expected (1 entry, 200,000 lines, 2 account updates)
+
+=== kill
+docker kill sent when 65,390 of 200,000 line events were in Kafka
+END marker of txid 780 in Kafka at the kill: False
+
+=== restart
+END marker arrived: id=780:96374880 event_count=200,003
+declared per table: {'public.journal_lines': 200000, 'public.journal_entries': 1, 'public.accounts': 2}
+
+=== what is in Kafka for this transaction
+  ledger.public.accounts: 2 messages, 2 distinct (primary key, LSN), 0 repeated
+  ledger.public.journal_entries: 1 messages, 1 distinct (primary key, LSN), 0 repeated
+  ledger.public.journal_lines: 201,022 messages, 200,000 distinct (primary key, LSN), 1,022 repeated
+distinct events: 200,003   END event_count: 200,003   expected: 200,003
+distinct == event_count == expected: True
+total_order runs from 1 to 200,003; distinct values 200,003
+markers for this transaction: {'BEGIN': 1, 'END': 1}
+
+=== the stream continues: one ordinary transaction after the restart
+txid 782: END event_count=5 (5 expected: 1 entry, 2 lines, 2 account updates)

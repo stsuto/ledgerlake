@@ -1,0 +1,67 @@
+
+=== first batch
+created bronze.cdc_events at s3://ledgerlake/warehouse/01a2b983-90a4-7703-89d4-34c836892ac4
+offsets stored in the latest snapshot: none (the table is empty)
+appended 34 rows as batch bf50ec8ed4dd4311ad2e33750b63a513
+
+=== the snapshot summary, read back through a new catalog connection
+snapshot 6028021833109770958, operation append
+ledgerlake.offsets = {"ledger.public.accounts/0": 17, "ledger.public.journal_entries/0": 3, "ledger.public.journal_lines/0": 6, "ledger.public.source_checkpoints/0": 0, "ledger.transaction/0": 8}
+table property commit.retry.num-retries = 0
+
+=== the same summary straight from the Lakekeeper REST API (no PyIceberg)
+ledgerlake.offsets = {"ledger.public.accounts/0": 17, "ledger.public.journal_entries/0": 3, "ledger.public.journal_lines/0": 6, "ledger.public.source_checkpoints/0": 0, "ledger.transaction/0": 8}
+
+=== second batch, starting from the stored offsets
+offsets stored in the latest snapshot: {'ledger.public.accounts/0': 17, 'ledger.public.journal_entries/0': 3, 'ledger.public.journal_lines/0': 6, 'ledger.public.source_checkpoints/0': 0, 'ledger.transaction/0': 8}
+no new events: nothing appended
+rows in bronze: 34, distinct (topic, partition, offset): 34
+
+=== DuckDB reads the table through the catalog
+┌─────────────────┬─────────┬────────┐
+│  source_table   │   op    │ events │
+│     varchar     │ varchar │ int64  │
+├─────────────────┼─────────┼────────┤
+│ _transaction    │ BEGIN   │      4 │
+│ _transaction    │ END     │      4 │
+│ accounts        │ c       │     12 │
+│ accounts        │ u       │      5 │
+│ journal_entries │ c       │      3 │
+│ journal_lines   │ c       │      6 │
+└─────────────────┴─────────┴────────┘
+
+the first row ever written to Postgres, as DuckDB reads it from Iceberg:
+┌──────────────┬─────────┬──────────┬──────────────┬──────────────────────┬──────────┐
+│ source_table │   op    │   lsn    │ source_tx_id │         code         │ currency │
+│   varchar    │ varchar │  int64   │    int64     │       varchar        │ varchar  │
+├──────────────┼─────────┼──────────┼──────────────┼──────────────────────┼──────────┤
+│ accounts     │ c       │ 29752552 │          762 │ PROCESSOR_RECEIVABLE │ EUR      │
+└──────────────┴─────────┴──────────┴──────────────┴──────────────────────┴──────────┘
+
+
+=== DuckDB and its extensions
+┌─────────┬────────────┐
+│ duckdb  │ source_id  │
+│ varchar │  varchar   │
+├─────────┼────────────┤
+│ v2.0.1  │ 8d78114e90 │
+└─────────┴────────────┘
+
+┌────────────────┬───────────────────┬────────────────┬───────────────────┐
+│ extension_name │ extension_version │ installed_from │   install_mode    │
+│    varchar     │      varchar      │    varchar     │      varchar      │
+├────────────────┼───────────────────┼────────────────┼───────────────────┤
+│ avro           │ 4176191c96        │ core           │ REPOSITORY        │
+│ httpfs         │ f71cfdb4bf        │ core           │ REPOSITORY        │
+│ iceberg        │ f979b5b28a        │ core           │ REPOSITORY        │
+│ json           │ v2.0.1            │                │ STATICALLY_LINKED │
+│ parquet        │ v2.0.1            │                │ STATICALLY_LINKED │
+└────────────────┴───────────────────┴────────────────┴───────────────────┘
+
+┌─────────────────────┬─────────────┐
+│ extension_directory │ autoinstall │
+│       varchar       │   boolean   │
+├─────────────────────┼─────────────┤
+│                     │ true        │
+└─────────────────────┴─────────────┘
+

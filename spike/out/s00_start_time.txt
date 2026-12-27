@@ -1,0 +1,4 @@
+compose up --wait (6 services healthy): 13.9 s
+setup step (roles, schema, slot, topics, warehouse, first rows): 4.2 s
+Debezium Server from start to streaming: 13.9 s
+total from nothing to a capturing stack: 32.0 s

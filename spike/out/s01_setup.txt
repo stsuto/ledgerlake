@@ -1,0 +1,28 @@
+
+=== roles
+ledger_owner: created (LOGIN CREATEDB)
+ledger_app: created (LOGIN)
+ledger_run: created (LOGIN)
+ledger_cdc: created (LOGIN REPLICATION)
+
+=== schema
+schema: applied as ledger_owner
+
+=== replication slot
+slot ledgerlake: created as ledger_cdc at ('ledgerlake', '0/1C5FBC8')
+rows in accounts when the slot was created: 0
+
+=== topics
+ledger.public.accounts: created
+ledger.public.journal_entries: created
+ledger.public.journal_lines: created
+ledger.public.source_checkpoints: created
+ledger.transaction: created
+
+=== object storage and warehouse
+bucket ledgerlake: present at http://silo.localhost:9000
+lakekeeper bootstrap: HTTP 204 
+warehouse ledgerlake: HTTP 201, endpoint http://silo.localhost:9000/, sts-enabled True
+
+=== platform accounts (the first rows)
+accounts: inserted 12 platform accounts, after the slot
