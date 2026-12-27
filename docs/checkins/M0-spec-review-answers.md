@@ -1,6 +1,6 @@
 # M0: the owner's answers to the spec review
 
-Date: 2026-12-27. Answers given in the session that ran the review. The review itself is `M0-spec-review.md` and is unchanged.
+Date: 2026-12-27. Answers given in the session that ran the reviews. The reviews themselves are `M0-spec-review.md` and `M0-spec-review-2.md` and are unchanged. Sections 1 to 5 were written after the first review; section 6 after the second.
 
 ## 1. Answers to the questions
 
@@ -49,7 +49,7 @@ The decision on how Ledgerlake uses the schema is ADR-0002.
 
 ## 4. Decisions made from the real schema
 
-These were made while writing spec 0.2, after the owner's answers, because the schema differs from what the review assumed. **The owner has not yet confirmed them.** The first four change what gets built.
+These were made while writing spec 0.2, after the owner's answers, because the schema differs from what the review assumed. When this section was written the owner had not confirmed them. The owner confirmed all fourteen after the second review, with the changes recorded in section 6. The first four change what gets built.
 
 1. **The cached balance is captured, and the lake checks it (new check I7).** The review assumed a separate `balances` table that is not captured, and so dropped the "cached balance equals computed balance" invariant (item 21). In the real schema the balance is a column on `accounts`. Every journal entry therefore also produces account updates in the change stream, in the same source transaction as its lines. Spec 0.2 keeps those columns and adds I7: in silver, each account's cached balance equals the balance computed from its lines. This is a check the source database itself does not make.
 2. **Scenario 4 uses a line on an account that does not exist, not currency `XXX`.** Currency is a `CHECK` constraint, which a session with `session_replication_role = replica` cannot bypass. A missing account can be produced, because that setting turns off foreign keys. The row is quarantined on C3.
@@ -73,3 +73,34 @@ Smaller gap fills, each recorded here so none is silent:
 
 - The review's tooling claims come from documentation and source code. Nothing has been run. The spike is where each is exercised, and ADR-0001 records the result.
 - The replacement components (Kafka native image, Silo) were chosen from the review's research and were not checked again when spec 0.2 was written.
+
+## 6. Answers to the second review
+
+The second review (`M0-spec-review-2.md`) was run on spec 0.2 at the owner's request, before anything in section 4 was confirmed. The owner accepted every suggested answer and all 22 proposed changes (items 35 to 56). Spec 0.3 applies them.
+
+| # | Question | Answer |
+| --- | --- | --- |
+| 1 | Confirm the 14 decisions of section 4, with the reviewer's changes | Yes |
+| 2 | I7 compares counters and lines per source transaction | Yes; S2 keeps the comparison of whole balances and also covers the cached balance |
+| 3 | Postgres 17 or later, and a role of its own for the run with `MAINTAIN` | Yes |
+| 4 | Split milestone 3 into 3a and 3b, each with a check-in | Yes |
+| 5 | `migrate` and the delete fault move to milestone 5 | Yes |
+| 6 | Fix S3 or cut it | Cut; fifteen checks, and the run record stores the times |
+| 7 | Start the spike once the changes are in the spec, with no third full review | Yes |
+
+What the second review changed in section 4:
+
+- Item 1: I7 is restated per source transaction. The first wording could not name what to `resolve`, and S2 already caught the case it was added for.
+- Item 5: "a reversal points to an entry that exists" moved from I4 to C3.
+- Item 6: C4 also fails an account update that has no `before` image.
+- Item 8: run records get a sequence number, and a rejected publish has a defined outcome.
+- Item 9: the advisory lock is checked again just before publishing.
+- Item 14: the question about the checkpoint's role is answered by the Postgres documentation and removed; ten spike questions remain.
+
+Decisions made while writing spec 0.3 that the second review did not state, recorded so none is silent:
+
+1. **The checkpoint locks `journal_entries`, `journal_lines` and `accounts`, in that order.** The review asked for `journal_entries` to be locked as well (F33) and did not give an order. Its deadlock analysis covered only the other two tables. A seeder transaction holds a lock on `journal_entries` from the moment it inserts the entry, so taking that table last would deadlock. Taking it first matches the order in which every writer touches the tables. This reasoning has not been reviewed; the milestone 3a tests for concurrent seeding during a checkpoint are what prove it.
+2. **`ledger_run` gets `MAINTAIN` on all three ledger tables,** because of the third lock.
+3. **A publish that the catalog rejects after the first table has no command to clear it in the MVP.** The review defined the outcome ("a person has to look") and spec 0.3 adds it to the README's known limits.
+4. **Milestone 2 gets one more criterion:** the writer exits when a stored offset no longer exists (from F27).
+5. **The freshness check moves to milestone 5** together with the row-count check, as the place for the cut S3.
