@@ -1,8 +1,8 @@
 # Ledger-to-lakehouse: project spec
 
-Spec version 0.3 · 2026-12-27 · this file is the source of truth for the repo
+Spec version 0.4 · 2026-12-27 · this file is the source of truth for the repo
 
-Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applies the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`.
+Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`.
 
 ## Summary and goals
 
@@ -16,7 +16,7 @@ The repo has to work for three readers:
 
 Decisions already made:
 
-- Python for every component we write.
+- Python 3.13 for every component we write.
 - Open-source components only, with no license keys.
 - No Spark or Flink. Debezium is the only JVM process.
 - Iceberg’s own table branches for write-audit-publish, not Nessie or lakeFS.
@@ -54,7 +54,7 @@ A failed audit blocks the run: the branch is kept, an incident report is written
 | --- | --- | --- |
 | Source schema | Plain SQL files, applied in order | The source contract, modelled on `payment-ledger-recon` (ADR-0002) |
 | Seeder | Python with `psycopg`, explicit SQL | Several connections at once, so source transactions interleave |
-| Source database | Postgres 17 or later, with `wal_level=logical` | Transactions, constraints and logical replication in one place. Version 17 brings the `MAINTAIN` privilege the run’s role needs |
+| Source database | Postgres 18.7, with `wal_level=logical` | Transactions, constraints and logical replication in one place. The design needs version 17 or later, for the `MAINTAIN` privilege of the run’s role |
 | Change capture | Debezium Server with the Postgres connector | Open source, and one container without a Kafka Connect cluster. Redpanda Connect’s [`postgres_cdc` input](https://docs.redpanda.com/redpanda-connect/components/inputs/pg_stream) and [`iceberg` output](https://docs.redpanda.com/redpanda-connect/components/outputs/iceberg) need an enterprise license |
 | Event log | Apache Kafka, single KRaft node, `apache/kafka-native` image | Apache-2.0, and a native binary, so Debezium stays the only JVM process. The image is documented for development and testing, which is what this is |
 | Object storage | Silo (`pgsty/silo`), a maintained MinIO fork | AGPL-3.0, S3 API, and a store Lakekeeper tests against. Fallback: SeaweedFS (Apache-2.0) |
@@ -65,9 +65,16 @@ A failed audit blocks the run: the branch is kept, an incident report is written
 | Tooling | uv, ruff, mypy strict, pytest, Hypothesis, testcontainers | Fast feedback for agents and reviewers |
 | CI | GitHub Actions | Free for public repos; badges on the README |
 
-Redpanda and MinIO, named in spec 0.1, were replaced for the reasons in findings F1 and F2. The evidence for every row is in the tooling tables of the two reviews. None of it has been run: the spike runs each one, and ADR-0001 records the exact pinned versions.
+Redpanda and MinIO, named in spec 0.1, were replaced for the reasons in findings F1 and F2. The evidence for every row is in the tooling tables of the two reviews, and the spike then ran each component. ADR-0001 records the exact pinned versions, the image digests and the output.
 
 PyIceberg owns every write to Iceberg. DuckDB’s [`MERGE INTO` on Iceberg](https://duckdb.org/docs/2.0/core_extensions/iceberg/writing_to_iceberg.html) is not used; it is merge-on-read only and its docs show no branch syntax.
+
+The audit reads a branch through a PyIceberg scan by snapshot id and hands the result to DuckDB as Arrow. The spike showed that DuckDB can also read a branch-only snapshot through the catalog, but the scan keeps the gate independent of DuckDB’s `iceberg` extension. That extension is needed only to read published tables through the catalog, and it has no version that can be requested. It is pinned by checksum instead:
+
+- The SHA-256 checksums of the `iceberg`, `httpfs` and `avro` extension files are committed per platform under `infra/`.
+- `ledgerlake init` installs the three extensions, compares each file with its checksum and stops on a mismatch.
+- Project code switches DuckDB’s automatic install and load off, so nothing is downloaded in the middle of a run.
+- CI caches the files. No binaries are committed.
 
 The code splits into four Python packages in one repo: `source` (the schema and the seeder), `lake.bronze`, `lake.applier` and `lake.audit`. A single CLI, `ledgerlake`, runs every lake step and every developer command. All commands work the same in PowerShell and on Linux; there is no `Makefile`.
 
@@ -86,19 +93,25 @@ The code splits into four Python packages in one repo: `source` (the schema and 
 
 `dev up` does the following, and skips a step whose result already exists, so it can be run again after a stop:
 
-1. Start Postgres, Kafka, Silo and Lakekeeper.
+1. Start Postgres, Kafka, Silo and Lakekeeper. A one-shot container first gives Kafka’s data volume to the broker’s user: the image runs as a non-root user and has no data directory, so the volume would otherwise belong to root.
 2. Create the roles, then apply the source schema as `ledger_owner`.
 3. Create the publication and the logical replication slot.
 4. Create the five topics, one per captured table and one for transaction markers, with one partition each. Automatic topic creation is switched off.
 5. Run `ledgerlake init`.
 6. Insert the platform accounts. This step refuses to run if the slot does not exist.
-7. Start Debezium and the bronze writer.
+7. Start Debezium and the bronze writer. This step refuses to run unless the slot named in Debezium’s configuration exists. Debezium would otherwise create the slot itself at the current position, and every earlier row would be lost without an error (ADR-0001).
 
 The slot exists before the first row is written, so the change stream holds every row and Debezium needs no initial snapshot. `dev up` starts no traffic; `dev seed` does, and `dev demo` calls it.
 
 `dev down` always deletes every volume. If Kafka’s volume were reset and bronze’s were not, the offsets stored in bronze would point at different events.
 
-Nothing runs on a schedule. The bronze writer runs continuously; a run starts only when the demo or a person calls it. Host ports are settings in `.env`, with defaults in `.env.example`.
+Nothing runs on a schedule. The bronze writer runs continuously; a run starts only when the demo or a person calls it.
+
+Host ports are settings in `.env`, with defaults in `.env.example`. Three rules apply to them:
+
+- Ports are published on `127.0.0.1` only. The stack has local-only passwords and a catalog without authentication.
+- Clients on the host connect to `127.0.0.1`, not to `localhost`, which resolves to IPv6 first on Windows.
+- Lakekeeper hands one S3 address to every client, so that address must be the same from the host and from inside the compose network. It is `http://silo.localhost:<port>`: a network alias of the Silo container inside the network, and loopback on the host. Silo therefore listens on the same port inside its container as outside.
 
 ## Source contract
 
@@ -246,7 +259,7 @@ Silver tables change only when a run writes to an isolated branch, passes every 
 
 Only one run is active at a time. A run holds a Postgres advisory lock in the source database, on one connection, for its whole length. The lock is released if the process dies or the connection drops, which is why the run checks it again before publishing.
 
-`ledgerlake init` creates the lake tables and commits one empty snapshot to `main` of each silver table, because a branch needs a snapshot to start from. It sets `commit.retry.num-retries = 0` on the silver tables too, so no write to a branch is silently moved onto newer metadata.
+`ledgerlake init` creates the lake tables and commits one empty snapshot to `main` of each silver table, because a branch needs a snapshot to start from. It also installs and verifies the DuckDB extensions. It sets `commit.retry.num-retries = 0` on the silver tables too, so no write to a branch is silently moved onto newer metadata.
 
 One run of `ledgerlake run`:
 
@@ -402,8 +415,9 @@ ledgerlake/
   lake/applier/         assembly, contracts, branch writes, publish
   lake/audit/           checks as SQL files, gate, incident report
   lake/cli.py           the ledgerlake command
-  infra/                Debezium, Kafka, Lakekeeper and Silo config
+  infra/                Debezium, Kafka, Lakekeeper and Silo config; DuckDB extension checksums
   reports/incidents/    written by blocked runs; not committed
+  spike/                the milestone 0 spike; deleted in milestone 2
   tests/integration/    compose-backed end-to-end tests
   tests/scenarios/      one test per failure scenario
   tests/verification/   tests written by the verifier agent
@@ -445,13 +459,13 @@ GitHub Actions runs three jobs on every pull request and on `main`: lint and typ
 
 The MVP is milestones 0 to 4, built in order, with milestone 3 in two parts. Each ends with its own check-in. Work inside a milestone can run in parallel where the table below allows it; the next milestone starts only when the verifier signs off.
 
-- **Milestone 0, spike.** Done when:
+- **Milestone 0, spike.** Done on 2026-12-27; see `docs/checkins/M0.md`. Its criteria were:
   - a row inserted in Postgres is readable from an Iceberg table in DuckDB;
   - PyIceberg has written to a branch and the publish step has moved `main` to it against Lakekeeper;
   - a deliberate publish conflict was provoked and rejected;
   - Debezium was killed in the middle of a source transaction and its event counts were checked afterwards;
   - every image version is pinned;
-  - ADR-0001 answers each open question below with a command and its real output.
+  - ADR-0001 answers each of the ten open questions of spec 0.3 with a command and its real output.
 - **Milestone 1, source schema and seeder.** Done when:
   - the roles and the schema apply to a fresh Postgres;
   - direct-SQL tests show the database rejects an unbalanced entry, an entry with one line, and an update, a delete or a truncate of a journal table;
@@ -468,7 +482,12 @@ The MVP is milestones 0 to 4, built in order, with milestone 3 in two parts. Eac
   - an end-to-end test proves the flow in CI;
   - scenario 2 passes;
   - two writers started on the same offsets leave no duplicate (topic, partition, offset);
-  - the writer exits when a stored offset no longer exists.
+  - the writer exits when a stored offset no longer exists;
+  - a test shows that `dev up` refuses to start Debezium when the configured slot does not exist;
+  - `ledgerlake init` verifies the DuckDB extension checksums and stops on a mismatch;
+  - Debezium Server runs with a heap limit, and the stack’s memory is measured again;
+  - CI starts the stack on Linux, which the spike did not do;
+  - `spike/` is deleted in its own commit once the end-to-end test passes.
 - **Milestone 3a, checkpoint and recovery.** Done when:
   - a run writes a checkpoint, with C5 inside it, and S1 and S2 pass against it;
   - run records have `seq` and the three states;
@@ -506,40 +525,29 @@ Known limits the README states:
 - Rollback of a silver table is not offered, only time travel.
 - A publish rejected after the first table needs a person. It cannot happen while the run’s lock holds.
 
-## Open questions for the spike
+## Spike results
 
-Ten questions decide details of the design. The ones that could stop the project have a fallback.
+Spec 0.3 listed ten open questions here. The spike settled all of them by running the pinned components, and no fallback was needed. ADR-0001 has each answer with its command and output.
 
-- [ ] Does PyIceberg `upsert` accept a `branch` argument in the pinned version?
+| # | Question | Answer |
+| --- | --- | --- |
+| 1 | Does PyIceberg `upsert` accept a `branch` argument? | Yes |
+| 2 | Do snapshot properties survive through Lakekeeper? | Yes |
+| 3 | Does Debezium Server deliver the transaction topic through its Kafka sink? | Yes |
+| 4 | Are the END marker’s event counts usable, also after Debezium is killed mid-transaction? | Yes. Events can repeat after a restart, so the count is of distinct events |
+| 5 | Does the publish step reject a conflict? | Yes, by the ancestor check and by the catalog |
+| 6 | Does an empty append create a first snapshot through Lakekeeper? | Yes |
+| 7 | Can DuckDB read a snapshot that exists only on a branch? | Yes, by snapshot id |
+| 8 | Does a slot created before the first write capture every row, and do `CHECK` and `UNIQUE` hold in a `replica` session? | Yes to both |
+| 9 | How is DuckDB’s Iceberg extension pinned? | By checksum of the extension files |
+| 10 | How much memory and start time? | About 1.6 GiB when busy; 20 to 70 seconds on the owner’s machine |
 
-  The first review found it in the 0.12.0 source. Fallback: merge in DuckDB in memory and write the result to the branch.
-- [ ] Do snapshot properties set on a PyIceberg append survive through Lakekeeper?
+What the spike did not cover is listed in ADR-0001, section 4. The main item is that nothing has run on Linux yet.
 
-  Fallback: on start, the bronze writer reads the highest `offset` per partition from the bronze table itself.
-- [ ] Does Debezium Server deliver the transaction topic through its Kafka sink?
+Two findings changed this spec beyond the answers:
 
-  Fallback: run Debezium on Kafka Connect.
-- [ ] Are the per-table event counts in the END marker usable, and do they stay right when Debezium is killed in the middle of a source transaction?
-
-  Fallback: send all captured tables to one topic with one partition, using a Debezium routing transform. A source transaction is then complete when an event of a later transaction follows it in that topic. Whether Debezium Server supports the transform is checked only if the counts turn out wrong.
-- [ ] Does the publish step reject a conflict?
-
-  Two runs branch from the same `main`; the second publish must fail on the ancestor check or at the catalog.
-- [ ] Does an empty append create a first snapshot through Lakekeeper?
-
-  `init` relies on it. Fallback: `init` appends a first batch that is not empty.
-- [ ] Can DuckDB read a snapshot that exists only on a branch, by snapshot id?
-
-  Fallback, and the current assumption: audit queries run over PyIceberg Arrow scans by snapshot id.
-- [ ] With the slot created before the first write and `snapshot.mode=no_data`, does Debezium capture every row? Under `session_replication_role = replica`, are rows still captured, and do `CHECK` and `UNIQUE` constraints still hold?
-
-  The first part is confirmed in the Debezium source and is cheap to run. Fallback for the second: inject faults by dropping and re-creating the trigger inside the fault transaction.
-- [ ] How is DuckDB’s Iceberg extension pinned?
-
-  It is downloaded separately from the Python package.
-- [ ] How much memory does the full stack need, and how long does it take to start?
-
-  This sets whether end-to-end tests fit on a standard GitHub Actions runner, and whether other containers on the owner’s machine must be stopped.
+- Debezium creates a missing slot by itself, without an error. `dev up` step 7 guards against it. A slot that is lost while the pipeline runs is not guarded in milestone 2; from milestone 3a, S1 should block the run, because the lines written in the gap are in the checkpoint’s count and not in silver. Milestone 2 also reads up on Debezium’s offset mismatch strategy, which its log names as the setting that decides whether a recreated slot is detected.
+- A transaction can have more than one BEGIN marker after Debezium loses its offsets. Nothing counts BEGIN markers: completeness uses the END marker only.
 
 ## Out of scope for the MVP
 
