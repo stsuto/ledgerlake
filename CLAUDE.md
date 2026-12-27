@@ -13,17 +13,14 @@ It is a portfolio and learning project. Two consequences:
 
 ## Current state
 
-Both spec reviews are done and answered. The reviews are `docs/checkins/M0-spec-review.md` and `docs/checkins/M0-spec-review-2.md`, the owner's answers are `docs/checkins/M0-spec-review-answers.md`, and `SPEC.md` is at version 0.3. The git repository exists. There is no project code yet.
+Milestone 0, the spike, is done and checked in (`docs/checkins/M0.md`, answers in `docs/checkins/M0-answers.md`). `SPEC.md` is at version 0.4, and ADR-0001 holds the pinned versions and what the spike found. The only code is the throwaway spike in `spike/`.
 
-The next task is milestone 0, the spike. It starts when the owner asks for it (see `KICKOFF.md`, prompt 2). Until then:
-
-- write no project code and scaffold nothing,
-- do not start containers other than to check that Docker works.
+The next task is milestone 1, source schema and seeder. It starts when the owner asks for it (see `KICKOFF.md`, "one prompt per milestone"). Until then, write no project code and start no containers.
 
 ## Stack (decided in SPEC.md; do not substitute)
 
-- Python for every component we write. `uv`, ruff, mypy strict, pytest, Hypothesis, testcontainers.
-- Postgres 17 or later as the source database. Its schema is plain SQL files; the seeder uses explicit SQL through `psycopg`. Pydantic 2 for the row contracts.
+- Python 3.13 for every component we write. `uv`, ruff, mypy strict, pytest, Hypothesis, testcontainers.
+- Postgres 18.7 as the source database (the design needs 17 or later). Its schema is plain SQL files; the seeder uses explicit SQL through `psycopg`. Pydantic 2 for the row contracts.
 - There is no ledger service: no FastAPI, SQLAlchemy or Alembic (ADR-0002).
 - Debezium Server for change capture, Apache Kafka (`apache/kafka-native`) as the event log, Silo for object storage, Lakekeeper as the Iceberg REST catalog.
 - PyIceberg for every write to Iceberg; DuckDB for checks and queries.
@@ -33,7 +30,7 @@ Rules for the stack:
 
 - Open-source components only. Nothing that needs a license key or a trial. This rules out Redpanda, which is no longer open source, and Redpanda Connect's enterprise connectors.
 - No Spark, no Flink. Debezium is the only JVM process.
-- Do not rely on remembered version numbers or API details. Look up the current official docs, pin exact versions, and record them in ADR-0001. Never use the `latest` tag.
+- Do not rely on remembered version numbers or API details. Look up the current official docs and pin exact versions. The pins are in ADR-0001; a changed pin is recorded there. Never use the `latest` tag.
 
 ## Hard rules
 
@@ -63,6 +60,8 @@ Honesty:
 - The owner's machine is Windows 11, x64, with Docker Desktop. Every developer command must work from PowerShell and on Linux CI: they are all `uv run ledgerlake dev ...`, and there is no `Makefile`.
 - Keep shell scripts and anything mounted into a container LF (`.gitattributes` is already set up).
 - Everything runs locally. Do not create cloud resources.
+- Ports are published on `127.0.0.1` only, and host clients connect to `127.0.0.1`, not `localhost`: on Windows that name resolves to IPv6 first. The S3 address is `http://silo.localhost:<port>` for every client (ADR-0001).
+- Other projects' containers run on this machine. Never stop, remove or restart a container, volume or network that this project did not create.
 
 ## Workflow
 
