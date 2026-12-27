@@ -13,11 +13,9 @@ It is a portfolio and learning project. Two consequences:
 
 ## Current state
 
-The spec review is done. The review is `docs/checkins/M0-spec-review.md`, the owner's answers are `docs/checkins/M0-spec-review-answers.md`, and `SPEC.md` is at version 0.2. The git repository exists. There is no project code yet.
+Both spec reviews are done and answered. The reviews are `docs/checkins/M0-spec-review.md` and `docs/checkins/M0-spec-review-2.md`, the owner's answers are `docs/checkins/M0-spec-review-answers.md`, and `SPEC.md` is at version 0.3. The git repository exists. There is no project code yet.
 
-The next task is milestone 0, the spike (see `KICKOFF.md`, prompt 2).
-
-Section 4 of the answers file lists decisions made from the real source schema. Until the owner has confirmed them:
+The next task is milestone 0, the spike. It starts when the owner asks for it (see `KICKOFF.md`, prompt 2). Until then:
 
 - write no project code and scaffold nothing,
 - do not start containers other than to check that Docker works.
@@ -25,7 +23,7 @@ Section 4 of the answers file lists decisions made from the real source schema. 
 ## Stack (decided in SPEC.md; do not substitute)
 
 - Python for every component we write. `uv`, ruff, mypy strict, pytest, Hypothesis, testcontainers.
-- Postgres as the source database. Its schema is plain SQL files; the seeder uses explicit SQL through `psycopg`. Pydantic 2 for the row contracts.
+- Postgres 17 or later as the source database. Its schema is plain SQL files; the seeder uses explicit SQL through `psycopg`. Pydantic 2 for the row contracts.
 - There is no ledger service: no FastAPI, SQLAlchemy or Alembic (ADR-0002).
 - Debezium Server for change capture, Apache Kafka (`apache/kafka-native`) as the event log, Silo for object storage, Lakekeeper as the Iceberg REST catalog.
 - PyIceberg for every write to Iceberg; DuckDB for checks and queries.
@@ -68,8 +66,8 @@ Honesty:
 
 ## Workflow
 
-- Milestones run in order. Inside a milestone, independent tasks may run in parallel in separate git worktrees and merge to `main` only when green.
-- A separate verifier agent checks each milestone against its acceptance criteria and writes no feature code. Its definition is `.claude/agents/verifier.md`. The builder never edits the tests it writes in `tests/verification/`.
+- Milestones run in order: 0, 1, 2, 3a, 3b, 4. Inside a milestone, independent tasks may run in parallel in separate git worktrees and merge to `main` only when green.
+- A separate verifier agent checks each milestone against its acceptance criteria and writes no feature code. Its definition is `.claude/agents/verifier.md`. The builder never edits the tests it writes in `tests/verification/`; the main session commits them unchanged, in a commit of their own.
 - Git: `main` is always green. Small commits with conventional messages. Do not squash or rewrite history: the owner will read it. Never force-push.
 
 Check-ins (stop conditions):

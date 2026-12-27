@@ -12,7 +12,7 @@ How to start this project with Claude Code from this folder. The agents' rules a
 | `docs/review/known-issues.md` | Issues found after the spec was drafted, with options. The reviewer weighs in on each. |
 | `docs/adr/README.md` | The format for decision records. |
 
-There is no code and no git repository yet. Both come after the review.
+**Status, 2026-12-27:** prompt 1 is done, and so is the first half of the old prompt 2. The spec was reviewed twice and is at version 0.3, the git repository exists and the verifier agent is installed. There is no project code yet. The next prompt to send is prompt 2 below.
 
 ## Before you start
 
@@ -41,11 +41,10 @@ Read CLAUDE.md, SPEC.md and docs/review/known-issues.md. Copy docs/review/agents
 
 A review that finds nothing is a warning sign. Ask the reviewer what it tried to break.
 
-## Prompt 2: apply the review, then the spike
+## Prompt 2: the spike
 
 ```
-My answers to the spec review: <your answers, including the decision on each known issue>.
-Initialise the git repository. Apply the accepted changes to SPEC.md in their own commit, and install the agreed verifier agent in .claude/agents/. Then do milestone 0, the spike, from SPEC.md: answer every open question with a running example, pin every version, and write ADR-0001. Write docs/checkins/M0.md and stop.
+Do milestone 0, the spike, from SPEC.md: answer every open question with a running example, pin every version, and write ADR-0001. Run the verifier agent at the end and fix what it finds without editing its tests. Write docs/checkins/M0.md and stop.
 ```
 
 ## After that: one prompt per milestone
@@ -59,5 +58,5 @@ Proceed with milestone <n+1> from SPEC.md, running independent tasks in separate
 
 1. Shortcuts, known gaps and deviations first. This is where problems are admitted.
 2. The verifier's findings.
-3. One thing by hand. After the spike: run its example yourself. After milestone 2: insert a row in Postgres and query it in the published table. After milestone 3: open an incident report and reproduce one failure with the query it gives.
+3. One thing by hand. After the spike: run its example yourself. After milestone 2: insert a row in Postgres and query it in the published table. After milestone 3b: open an incident report and reproduce one failure with the query it gives.
 4. The git diff of the test folders since the last check-in. Look for deleted or disabled tests.
