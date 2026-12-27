@@ -2,6 +2,8 @@
 
 These were found after the spec was drafted and are not yet reflected in `SPEC.md`. The spec reviewer gives a recommendation on each. The owner decides.
 
+**Status, 2026-12-27:** all four are decided and applied in spec 0.2. Issue 1: option A, with no `Makefile`. Issue 2: option C (ADR-0002). Issues 3 and 4: see `docs/checkins/M0-spec-review.md`. The decisions are recorded in `docs/checkins/M0-spec-review-answers.md`. The text below is kept as it was written.
+
 ## 1. The spec assumes `make`; the owner's machine is Windows
 
 `SPEC.md` uses `make up`, `make demo` and `make lint test`, and lists a `Makefile` in the repo layout. The owner works on Windows 11 in PowerShell, where `make` is not installed by default. CI is Linux.

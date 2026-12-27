@@ -4,7 +4,7 @@ Read this file first, then `SPEC.md`. The spec is the source of truth. If the sp
 
 ## What this is
 
-A small payments ledger whose every change is captured with CDC into an Iceberg lakehouse. No batch reaches the published tables until it passes contract, ledger-math and reconciliation checks. Everything runs on one machine with no cloud account.
+A small payments ledger whose every change is captured with CDC into an Iceberg lakehouse. No batch reaches the published tables until it passes contract, ledger-math and source-consistency checks. Everything runs on one machine with no cloud account.
 
 It is a portfolio and learning project. Two consequences:
 
@@ -13,25 +13,27 @@ It is a portfolio and learning project. Two consequences:
 
 ## Current state
 
-There is no code yet. The first task is the spec review (see `KICKOFF.md`, prompt 1). The reviewer's definition is in `docs/review/agents/spec-reviewer.md` and is installed into `.claude/agents/` as the first step of that task.
+The spec review is done. The review is `docs/checkins/M0-spec-review.md`, the owner's answers are `docs/checkins/M0-spec-review-answers.md`, and `SPEC.md` is at version 0.2. The git repository exists. There is no project code yet.
 
-Until the owner has answered the review in `docs/checkins/M0-spec-review.md`:
+The next task is milestone 0, the spike (see `KICKOFF.md`, prompt 2).
+
+Section 4 of the answers file lists decisions made from the real source schema. Until the owner has confirmed them:
 
 - write no project code and scaffold nothing,
-- do not edit `SPEC.md`,
 - do not start containers other than to check that Docker works.
 
 ## Stack (decided in SPEC.md; do not substitute)
 
 - Python for every component we write. `uv`, ruff, mypy strict, pytest, Hypothesis, testcontainers.
-- FastAPI, SQLAlchemy 2, Alembic, Pydantic 2 for the ledger service; Postgres as its database.
-- Debezium for change capture, Redpanda as the event log, MinIO for object storage, Lakekeeper as the Iceberg REST catalog.
+- Postgres as the source database. Its schema is plain SQL files; the seeder uses explicit SQL through `psycopg`. Pydantic 2 for the row contracts.
+- There is no ledger service: no FastAPI, SQLAlchemy or Alembic (ADR-0002).
+- Debezium Server for change capture, Apache Kafka (`apache/kafka-native`) as the event log, Silo for object storage, Lakekeeper as the Iceberg REST catalog.
 - PyIceberg for every write to Iceberg; DuckDB for checks and queries.
 - Docker Compose for local runs, GitHub Actions for CI.
 
 Rules for the stack:
 
-- Open-source components only. Nothing that needs a license key or a trial. This rules out Redpanda Connect's enterprise connectors and Redpanda's in-broker Iceberg Topics.
+- Open-source components only. Nothing that needs a license key or a trial. This rules out Redpanda, which is no longer open source, and Redpanda Connect's enterprise connectors.
 - No Spark, no Flink. Debezium is the only JVM process.
 - Do not rely on remembered version numbers or API details. Look up the current official docs, pin exact versions, and record them in ADR-0001. Never use the `latest` tag.
 
@@ -40,9 +42,9 @@ Rules for the stack:
 Money and data:
 
 - Amounts are integers in minor units plus an ISO 4217 currency. `float` never touches money.
-- Postings are append-only in the source. Corrections are new reversing transactions.
-- Bronze is append-only and is never rewritten.
-- A silver table's `main` changes only through the publish step of a run that passed the gate. No other code path writes to `main`.
+- Journal entries and lines are append-only in the source. Corrections are new reversing entries.
+- Bronze is append-only and is never rewritten. Only the bronze writer appends to it; test faults are injected upstream, in Postgres or Kafka.
+- A silver table's `main` changes only through the publish step of a run that passed the gate. The only other writes to `main` are `ledgerlake init` (one empty snapshot) and `ledgerlake migrate` (an additive schema change); neither changes a published row.
 - No card numbers or real personal data anywhere: not in code, tests, fixtures, logs or docs.
 
 Tests:
@@ -60,19 +62,19 @@ Honesty:
 
 ## Environment
 
-- The owner's machine is Windows 11, x64, with Docker Desktop. Every developer command must work from PowerShell and on Linux CI. See `docs/review/known-issues.md`, issue 1, about `make`.
+- The owner's machine is Windows 11, x64, with Docker Desktop. Every developer command must work from PowerShell and on Linux CI: they are all `uv run ledgerlake dev ...`, and there is no `Makefile`.
 - Keep shell scripts and anything mounted into a container LF (`.gitattributes` is already set up).
 - Everything runs locally. Do not create cloud resources.
 
 ## Workflow
 
 - Milestones run in order. Inside a milestone, independent tasks may run in parallel in separate git worktrees and merge to `main` only when green.
-- A separate verifier agent checks each milestone against its acceptance criteria and writes no feature code. Its definition is agreed in the spec review, before milestone 1.
-- Git: initialise the repository as the first step after the spec review is accepted. `main` is always green. Small commits with conventional messages. Do not squash or rewrite history: the owner will read it. Never force-push.
+- A separate verifier agent checks each milestone against its acceptance criteria and writes no feature code. Its definition is `.claude/agents/verifier.md`. The builder never edits the tests it writes in `tests/verification/`.
+- Git: `main` is always green. Small commits with conventional messages. Do not squash or rewrite history: the owner will read it. Never force-push.
 
 Check-ins (stop conditions):
 
-- At the end of each milestone, write `docs/checkins/M<n>.md` and **stop until the owner replies**.
+- At the end of each milestone, write `docs/checkins/M<n>.md` from `docs/checkins/TEMPLATE.md` and **stop until the owner replies**.
 - Also stop and ask when an acceptance criterion cannot be met as written, the spec contradicts itself, a required tool is missing on the machine, or a decision would change the data model or a public contract in a way the spec does not cover.
 - Do not stop for anything else. Make the reasonable choice, record it in an ADR, and continue.
 
