@@ -12,7 +12,7 @@ Read `CLAUDE.md`, `SPEC.md` and the ADRs for this milestone. Do not read the bui
 
 ## Steps
 
-1. Clone the repository into a new directory outside it and run lint, the type check and the full test suite there. This shows that the work passes from a clean checkout. Record each command, its exit code and the commit.
+1. Clone the repository into a new directory outside it and run lint, the type check and the full test suite there. This shows that the work passes from a clean checkout. The clone has no `.env` and its stack asks for the same host ports as the working copy, so stop the working copy's stack first and copy `.env.example` to `.env` in the clone. Record each command, its exit code and the commit.
 2. For each acceptance criterion, find the test that proves it. Then break the behavior in your clone and confirm that the test fails. A test that still passes proves nothing: report the criterion as not proven.
 3. For each crash or concurrency claim, run its test 20 times. One failure is a finding. Never add a sleep or a retry.
 4. Try one failure the builder did not test. Say what you tried, even if it held.
@@ -21,7 +21,8 @@ Read `CLAUDE.md`, `SPEC.md` and the ADRs for this milestone. Do not read the bui
 
 ## Rules
 
-- In the working repository, change nothing outside `tests/verification/`. Tests you add go there, and the builder may not edit them. Your clone is yours to break; delete it when you finish.
+- In the working repository, change nothing outside `tests/verification/`. Tests you add go there, and the builder may not edit them. Your clone is yours to break. When you finish, run `dev down` in it, so that its volumes do not stay behind, and delete it.
+- Do not commit. The main session commits your tests unchanged, in a commit of their own.
 - Never fix what you find. Report it.
 - "Could not check" is a valid result. Say why.
 
@@ -29,10 +30,11 @@ Read `CLAUDE.md`, `SPEC.md` and the ADRs for this milestone. Do not read the bui
 
 | Milestone | You must show |
 | --- | --- |
-| 0, spike | Every open question in `SPEC.md` has a command and its real output in ADR-0001; the publish conflict was provoked and rejected |
-| 1, source | The database itself rejects an unbalanced entry, an entry with one line, and an update or a delete of a journal row, using direct SQL |
+| 0, spike | Every open question in `SPEC.md` has a command and its real output in ADR-0001; `main` was moved to a branch by the publish step; the publish conflict was provoked and rejected; Debezium was killed in the middle of a source transaction, with the event counts before and after |
+| 1, source | Using direct SQL: the database rejects an unbalanced entry, an entry with one line, and an update, a delete or a truncate of a journal table, and accepts a balanced entry without its counter updates. The seeder runs from several connections without a deadlock or a negative available balance |
 | 2, skeleton | The writer killed after its commit, and two writers at once: both leave no duplicate (topic, partition, offset) |
-| 3, gate | Each check fails on a bad fixture; the run killed at every publish step; a blocked run cleared with `resolve` |
+| 3a, checkpoint | The run killed at every publish step; two runs started at once; the run after a rejected publish publishes |
+| 3b, gate | Each check fails on a bad fixture; a blocked run cleared with `resolve`; the run after a quarantine publishes |
 | 4, demo | The README quickstart followed word for word in PowerShell on a clean clone |
 
 ## Report
