@@ -1,11 +1,11 @@
 
 === first batch
-created bronze.cdc_events at s3://ledgerlake/warehouse/01a2b983-90a4-7703-89d4-34c836892ac4
+created bronze.cdc_events at s3://ledgerlake/warehouse/01a2b9a9-2c3c-7232-9192-934719eb35dc
 offsets stored in the latest snapshot: none (the table is empty)
-appended 34 rows as batch bf50ec8ed4dd4311ad2e33750b63a513
+appended 34 rows as batch 2fbd582168654dc0988c7b5600e5f5f0
 
 === the snapshot summary, read back through a new catalog connection
-snapshot 6028021833109770958, operation append
+snapshot 9120113083405682186, operation append
 ledgerlake.offsets = {"ledger.public.accounts/0": 17, "ledger.public.journal_entries/0": 3, "ledger.public.journal_lines/0": 6, "ledger.public.source_checkpoints/0": 0, "ledger.transaction/0": 8}
 table property commit.retry.num-retries = 0
 
@@ -58,10 +58,9 @@ the first row ever written to Postgres, as DuckDB reads it from Iceberg:
 │ parquet        │ v2.0.1            │                │ STATICALLY_LINKED │
 └────────────────┴───────────────────┴────────────────┴───────────────────┘
 
-┌─────────────────────┬─────────────┐
-│ extension_directory │ autoinstall │
-│       varchar       │   boolean   │
-├─────────────────────┼─────────────┤
-│                     │ true        │
-└─────────────────────┴─────────────┘
 
+=== can the extension be pinned?
+httpfs f71cfdb4bf: sha256 2e8e602284d6d0ba..., 52,855,830 bytes, loaded by path
+avro 4176191c96: sha256 a76881841a33f673..., 1,207,830 bytes, loaded by path
+iceberg f979b5b28a: sha256 ebf9ba378920a71a..., 49,813,526 bytes, loaded by path
+with automatic install and load switched off, the files loaded by path read 34 rows from bronze

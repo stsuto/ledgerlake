@@ -75,6 +75,7 @@ def ids(cat: Catalog, snapshot_id: int | None = None) -> list[int]:
 
 def main() -> None:
     cat = catalog()
+    failures: list[str] = []
     try:
         cat.create_namespace("silver")
     except NamespaceAlreadyExistsError:
@@ -141,6 +142,7 @@ def main() -> None:
     try:
         publish(cat, b)
         print("run B published: THE CONFLICT WAS NOT REJECTED")
+        failures.append("the stale run B was published")
     except NotAnAncestor as error:
         print(f"run B rejected by the ancestor check: {error}")
     print(f"main ids after the rejection: {ids(cat)}")
@@ -154,6 +156,7 @@ def main() -> None:
     try:
         publish(cat, d, loaded=stale)
         print("run D published from stale metadata: THE CONFLICT WAS NOT REJECTED")
+        failures.append("run D was published from stale metadata")
     except CommitFailedException as error:
         print(f"run D rejected by the catalog: CommitFailedException: {str(error)[:300]}")
     print(f"main ids after the rejection: {ids(cat)}")
@@ -173,6 +176,26 @@ def main() -> None:
     assert orphan is not None
     print(f"append to a branch that does not exist: new snapshot {orphan.snapshot_id}, parent = {orphan.parent_snapshot_id}, ids {ids(cat, orphan.snapshot_id)}")
 
+    heading("why bronze has no commit retries: two writers with the same stale table state")
+    for retries in ("0", None):
+        name = f"silver.spike_retries_{retries or 'default'}"
+        try:
+            cat.drop_table(name)
+        except NoSuchTableError:
+            pass
+        cat.create_table(name, schema=SCHEMA, properties={"commit.retry.num-retries": retries} if retries else {})
+        first, second = cat.load_table(name), cat.load_table(name)  # both writers load the same state
+        first.append(rows((0, "offset", 0), (1, "offset", 1)))
+        try:
+            second.append(rows((0, "offset", 0), (1, "offset", 1)))  # the same two "offsets" again
+            outcome = "second writer ACCEPTED"
+        except CommitFailedException as error:
+            outcome = f"second writer rejected ({str(error)[:60]}...)"
+        result_ids = sorted(cat.load_table(name).scan().to_arrow()["id"].to_pylist())
+        print(f"commit.retry.num-retries = {retries or 'default (4)'}: {outcome}; ids in the table: {result_ids}")
+        if retries == "0" and result_ids != [0, 1]:
+            failures.append("with no retries, the second writer still appended")
+
     heading("branches at the end")
     table = cat.load_table(TABLE)
     for name, ref in sorted(table.metadata.refs.items()):
@@ -180,6 +203,8 @@ def main() -> None:
     table.manage_snapshots().remove_branch("audit_run1").commit()
     print(f"after remove_branch('audit_run1'): {sorted(cat.load_table(TABLE).metadata.refs)}; snapshot {r1} still in metadata: "
           f"{cat.load_table(TABLE).snapshot_by_id(r1) is not None}")
+    if failures:
+        raise SystemExit("FAILED: " + "; ".join(failures))
 
 
 if __name__ == "__main__":

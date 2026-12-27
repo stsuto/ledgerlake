@@ -1,13 +1,14 @@
+Commit failed due to a concurrent update, retrying (1/4) in 109 ms
 
 === question 6: does an empty append create a first snapshot?
 new table: current snapshot = None
-after an append of 0 rows, reloaded from the catalog: current snapshot = 6846071162293170454
+after an append of 0 rows, reloaded from the catalog: current snapshot = 7407702689300841620
   operation=append, total-records=0
 
 === run 1: append to a branch, main untouched, then publish
-main      -> snapshot 6846071162293170454 (still the empty one: True), ids []
-audit_run1 -> snapshot 5895423056122443355, ids [1, 2]
-published: main -> 5895423056122443355, ids [1, 2]
+main      -> snapshot 7407702689300841620 (still the empty one: True), ids []
+audit_run1 -> snapshot 6079234202688704056, ids [1, 2]
+published: main -> 6079234202688704056, ids [1, 2]
 
 === question 1: upsert with a branch argument
 upsert(branch='audit_run2'): rows_updated=1, rows_inserted=1
@@ -24,7 +25,7 @@ main, through the catalog:
 │     2 │ FEE_REVENUE │             0 │
 └───────┴─────────────┴───────────────┘
 
-AT (VERSION => 9182666238938982689), the head of audit_run2:
+AT (VERSION => 6730166979419303037), the head of audit_run2:
 ┌───────┬─────────────┬───────────────┐
 │  id   │    code     │ balance_minor │
 │ int64 │   varchar   │     int64     │
@@ -46,11 +47,11 @@ published run 2: main ids [1, 2, 3]
 
 === question 5, part 1: two runs branch from the same main; the second publish is stale
 run A published: main ids [1, 2, 3, 10]
-run B rejected by the ancestor check: main (1564674169111122020) is not an ancestor of the target (8966594661363282163)
+run B rejected by the ancestor check: main (134735131508408097) is not an ancestor of the target (2273655217882112828)
 main ids after the rejection: [1, 2, 3, 10]
 
 === question 5, part 2: main moves between the load and the commit
-run D rejected by the catalog: CommitFailedException: CatalogCommitConflicts: CatalogCommitConflicts, context: { expected: 1564674169111122020, found: 3781737194059195325 } => Requirement failed: Branch or tag `main`'s snapshot has changed
+run D rejected by the catalog: CommitFailedException: CatalogCommitConflicts: CatalogCommitConflicts, context: { expected: 134735131508408097, found: 1460727686742180333 } => Requirement failed: Branch or tag `main`'s snapshot has changed
 main ids after the rejection: [1, 2, 3, 10, 30]
 
 === why the ancestor check is ours: set_current_snapshot alone accepts a stale branch
@@ -59,15 +60,19 @@ main ids after set_current_snapshot(run B's snapshot) with no check: [1, 2, 3, 2
 rows that silently disappeared from main: [10, 30]
 
 === why a run only writes to a branch it just created
-append to a branch that does not exist: new snapshot 3828598110001382242, parent = None, ids [99]
+append to a branch that does not exist: new snapshot 6299415224978826795, parent = None, ids [99]
+
+=== why bronze has no commit retries: two writers with the same stale table state
+commit.retry.num-retries = 0: second writer rejected (CatalogCommitConflicts: CatalogCommitConflicts => Requiremen...); ids in the table: [0, 1]
+commit.retry.num-retries = default (4): second writer ACCEPTED; ids in the table: [0, 0, 1, 1]
 
 === branches at the end
-  audit_a: branch -> 1564674169111122020
-  audit_b: branch -> 8966594661363282163
-  audit_c: branch -> 3781737194059195325
-  audit_d: branch -> 2978614445488682329
-  audit_never_created: branch -> 3828598110001382242
-  audit_run1: branch -> 5895423056122443355
-  audit_run2: branch -> 9182666238938982689
-  main: branch -> 8966594661363282163
-after remove_branch('audit_run1'): ['audit_a', 'audit_b', 'audit_c', 'audit_d', 'audit_never_created', 'audit_run2', 'main']; snapshot 5895423056122443355 still in metadata: True
+  audit_a: branch -> 134735131508408097
+  audit_b: branch -> 2273655217882112828
+  audit_c: branch -> 1460727686742180333
+  audit_d: branch -> 6294440675388538453
+  audit_never_created: branch -> 6299415224978826795
+  audit_run1: branch -> 6079234202688704056
+  audit_run2: branch -> 6730166979419303037
+  main: branch -> 2273655217882112828
+after remove_branch('audit_run1'): ['audit_a', 'audit_b', 'audit_c', 'audit_d', 'audit_never_created', 'audit_run2', 'main']; snapshot 6079234202688704056 still in metadata: True

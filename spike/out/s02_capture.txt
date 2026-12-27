@@ -1,15 +1,15 @@
 
 === A. a balanced entry, written as ledger_app
-committed, txid 775
+committed, txid 764
 
 === B. a superuser session with session_replication_role = replica
 UNIQUE (business_key) still enforced: duplicate key value violates unique constraint "journal_entries_business_key_key"
 CHECK (currency) still enforced: new row for relation "journal_entries" violates check constraint "journal_entries_currency_check"
-unbalanced entry (debit 100, credit 90) committed, txid 777: the balance trigger did not fire
-line on account id -1 committed, txid 778: the foreign key did not fire
+unbalanced entry (debit 100, credit 90) committed, txid 766: the balance trigger did not fire
+line on account id -1 committed, txid 767: the foreign key did not fire
 
 === C. the same unbalanced entry in an ordinary session
-rejected at commit: L1: journal entry 55f7e69d-eb2b-4712-a526-5bc01d4f9bb1 is not balanced: debits 100 and credits 90
+rejected at commit: L1: journal entry f466c3ee-72ae-4380-85a1-630698d684bd is not balanced: debits 100 and credits 90
 
 === D. who can take the checkpoint's locks
 ledger_run: LOCK TABLE ... IN SHARE MODE succeeded
@@ -26,22 +26,22 @@ first accounts event: op=c snapshot=false code=PROCESSOR_RECEIVABLE currency=EUR
 ops seen on accounts: {'c': 12, 'u': 5}
 
 a journal_lines event of the balanced entry:
-  source.txId=775 source.lsn=30099968
-  transaction={'id': '775:30099968', 'total_order': 2, 'data_collection_order': 1}
-  after={'id': 1, 'entry_id': 'dae9c0cd-6838-4d2b-85ce-b07ec39a63e2', 'line_no': 1, 'account_id': 4, 'side': 'DEBIT', 'amount_minor': 1000}
+  source.txId=764 source.lsn=29757280
+  transaction={'id': '764:29757280', 'total_order': 2, 'data_collection_order': 1}
+  after={'id': 1, 'entry_id': '2164e880-0857-41ca-bd1d-6f2a0564685e', 'line_no': 1, 'account_id': 4, 'side': 'DEBIT', 'amount_minor': 1000}
 an accounts update of the same entry:
   before.balance_minor=0 after.balance_minor=1000 (before has 10 columns)
 
 markers and counts, per transaction written above:
-  balanced: BEGIN id=775:30099056  END id=775:30101448  event_count=5
+  balanced: BEGIN id=764:29756368  END id=764:29758760  event_count=5
     declared per table: {'public.journal_lines': 2, 'public.journal_entries': 1, 'public.accounts': 2}
     seen in topics:     {'public.accounts': 2, 'public.journal_entries': 1, 'public.journal_lines': 2}  -> MATCH
-  unbalanced: BEGIN id=777:30101792  END id=777:30103360  event_count=5
+  unbalanced: BEGIN id=766:29759104  END id=766:29760672  event_count=5
     declared per table: {'public.journal_lines': 2, 'public.journal_entries': 1, 'public.accounts': 2}
     seen in topics:     {'public.accounts': 2, 'public.journal_entries': 1, 'public.journal_lines': 2}  -> MATCH
-  missing_account: BEGIN id=778:30103416  END id=778:30104760  event_count=4
+  missing_account: BEGIN id=767:29760728  END id=767:29762096  event_count=4
     declared per table: {'public.journal_lines': 2, 'public.journal_entries': 1, 'public.accounts': 1}
     seen in topics:     {'public.accounts': 1, 'public.journal_entries': 1, 'public.journal_lines': 2}  -> MATCH
 
 END marker LSNs in topic order: rising = True (4 markers)
-a full END marker: {'status': 'END', 'id': '778:30104760', 'event_count': 4, 'data_collections': [{'data_collection': 'public.journal_lines', 'event_count': 2}, {'data_collection': 'public.journal_entries', 'event_count': 1}, {'data_collection': 'public.accounts', 'event_count': 1}], 'ts_ms': 1798408728820}
+a full END marker: {'status': 'END', 'id': '767:29762096', 'event_count': 4, 'data_collections': [{'data_collection': 'public.journal_lines', 'event_count': 2}, {'data_collection': 'public.journal_entries', 'event_count': 1}, {'data_collection': 'public.accounts', 'event_count': 1}], 'ts_ms': 1798411198279}

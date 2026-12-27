@@ -1,5 +1,0 @@
-postgres:18.7 sha256:6ffe8a1f493d 169 MB
-apache/kafka-native:4.4.0 sha256:11fde816adf3 58 MB
-pgsty/silo:RELEASE.2026-12-26T00-00-00Z sha256:4689ceceda2a 64 MB
-quay.io/lakekeeper/catalog:v0.15.3 sha256:44c71546537d 84 MB
-quay.io/debezium/server:3.8.0.Final sha256:a3628b185dcf 915 MB

@@ -27,6 +27,10 @@ TABLE_TOPICS = [
 TRANSACTION_TOPIC = f"{TOPIC_PREFIX}.transaction"
 ALL_TOPICS = [*TABLE_TOPICS, TRANSACTION_TOPIC]
 
+# The stack publishes its ports on IPv4 loopback only. "localhost" resolves to ::1 first on
+# Windows, which makes every client stall or fail, so the address is spelled out.
+HOST = "127.0.0.1"
+
 WAREHOUSE = "ledgerlake"
 BUCKET = "ledgerlake"
 
@@ -47,7 +51,7 @@ def source_conn(role: str = "postgres", autocommit: bool = False) -> psycopg.Con
         "ledger_cdc": "SOURCE_DB_CDC_PASSWORD",
     }
     return psycopg.connect(
-        host="localhost",
+        host=HOST,
         port=int(env("SOURCE_DB_PORT")),
         dbname="ledger",
         user=role,
@@ -57,7 +61,7 @@ def source_conn(role: str = "postgres", autocommit: bool = False) -> psycopg.Con
 
 
 def kafka_bootstrap() -> str:
-    return f"localhost:{env('KAFKA_PORT')}"
+    return f"{HOST}:{env('KAFKA_PORT')}"
 
 
 def s3_endpoint() -> str:
@@ -67,7 +71,7 @@ def s3_endpoint() -> str:
 
 
 def lakekeeper_url() -> str:
-    return f"http://localhost:{env('LAKEKEEPER_PORT')}"
+    return f"http://{HOST}:{env('LAKEKEEPER_PORT')}"
 
 
 def catalog() -> Catalog:

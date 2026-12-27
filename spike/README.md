@@ -20,27 +20,28 @@ From this folder, in PowerShell or a POSIX shell. You need Docker Desktop and `u
 
 ```text
 Copy-Item .env.example .env            # cp .env.example .env on Linux
-docker compose up -d --wait
-uv run --env-file .env python steps/s01_setup.py
-docker compose --profile capture up -d debezium
+uv run --env-file .env python steps/s06_measure.py start
 uv run --env-file .env python steps/s02_capture.py
 uv run --env-file .env python steps/s03_bronze.py
 uv run --env-file .env python steps/s04_branch_publish.py
 uv run --env-file .env python steps/s05_kill_debezium.py
-docker stats --no-stream
+uv run --env-file .env python steps/s06_measure.py memory
 docker compose --profile capture down -v
 ```
 
-`s02` waits for Debezium, so it can be started right after the `up` command before it. The last command removes every volume. Always remove them together: the offsets stored in the bronze table refer to the events in Kafka's volume.
+`s06_measure.py start` needs a stopped stack. It does three things and times each: `docker compose up -d --wait`, `steps/s01_setup.py`, and `docker compose --profile capture up -d debezium`. You can run those three by hand instead.
+
+Every step exits non-zero if something it expects does not hold. The last command removes every volume. Always remove them together: the offsets stored in the bronze table refer to the events in Kafka's volume.
 
 | Step | Shows |
 | --- | --- |
 | `s01_setup.py` | Roles, schema, publication and slot, topics, warehouse, and only then the first rows |
 | `s02_capture.py` | What Debezium delivers for an ordinary entry and for two injected faults; transaction markers and their counts; which constraints a `replica` session still obeys; which role may lock |
-| `s03_bronze.py` | Events appended to an Iceberg table together with their Kafka offsets; the offsets read back; the table read by DuckDB |
-| `s04_branch_publish.py` | Append and upsert to a branch, the publish step, two rejected conflicts, and what goes wrong without the ancestor check |
+| `s03_bronze.py` | Events appended to an Iceberg table together with their Kafka offsets; the offsets read back; the table read by DuckDB; the DuckDB extension files loaded by path |
+| `s04_branch_publish.py` | Append and upsert to a branch, the publish step, two rejected conflicts, what goes wrong without the ancestor check, and why bronze has no commit retries |
 | `s05_kill_debezium.py` | Debezium killed in the middle of a 200,000-line transaction, and the counts afterwards |
+| `s06_measure.py` | Start time, and memory of the stack and of everything in Docker |
 
 ## If a port is taken
 
-Change it in `.env`. `SILO_PORT` is special: Silo listens on that port inside its container as well, because the S3 address that Lakekeeper gives to clients (`http://silo.localhost:<port>`) must be the same from the host and from inside the compose network.
+Change it in `.env`. Ports are published on `127.0.0.1` only. `SILO_PORT` is special: Silo listens on that port inside its container as well, because the S3 address that Lakekeeper gives to clients (`http://silo.localhost:<port>`) must be the same from the host and from inside the compose network.

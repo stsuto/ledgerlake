@@ -113,6 +113,8 @@ def main() -> None:
     all_distinct = sum(distinct.values())
     print(f"distinct events: {all_distinct:,}   END event_count: {end['event_count']:,}   expected: {expected:,}")
     print(f"distinct == event_count == expected: {all_distinct == end['event_count'] == expected}")
+    if not all_distinct == end["event_count"] == expected:
+        raise SystemExit("FAILED: the counts do not agree")
     print(f"total_order runs from {min(orders)} to {max(orders):,}; distinct values {len(set(orders)):,}")
     markers = [v for _, _, v in read_topic(TRANSACTION_TOPIC, baseline[TRANSACTION_TOPIC]) if v["id"].split(":")[0] == str(txid)]
     print(f"markers for this transaction: {dict(Counter(m['status'] for m in markers))}")
@@ -139,6 +141,8 @@ def main() -> None:
             raise SystemExit("no END marker for the follow-up transaction within 60 s")
         time.sleep(1)
     print(f"txid {after_txid}: END event_count={after_end['event_count']} (5 expected: 1 entry, 2 lines, 2 account updates)")
+    if after_end["event_count"] != 5:
+        raise SystemExit("FAILED: the follow-up transaction has the wrong count")
     consumer.close()
 
 

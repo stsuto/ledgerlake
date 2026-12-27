@@ -57,6 +57,7 @@ def write_entry(conn: psycopg.Connection, business_key: str, lines: list[tuple[i
 def main() -> None:
     run = uuid.uuid4().hex[:8]
     txids: dict[str, int] = {}
+    failures: list[str] = []
 
     heading("A. a balanced entry, written as ledger_app")
     with source_conn("ledger_app") as conn:
@@ -74,6 +75,7 @@ def main() -> None:
                 (uuid.uuid4(), f"spike:{run}:balanced"),
             )
             print("UNIQUE (business_key): NOT enforced under replica")
+            failures.append("UNIQUE not enforced under replica")
         except psycopg.errors.UniqueViolation as error:
             print(f"UNIQUE (business_key) still enforced: {error.diag.message_primary}")
         conn.rollback()
@@ -85,6 +87,7 @@ def main() -> None:
                 (uuid.uuid4(), f"spike:{run}:xxx"),
             )
             print("CHECK (currency): NOT enforced under replica")
+            failures.append("CHECK not enforced under replica")
         except psycopg.errors.CheckViolation as error:
             print(f"CHECK (currency) still enforced: {error.diag.message_primary}")
         conn.rollback()
@@ -105,6 +108,7 @@ def main() -> None:
             write_entry(conn, f"spike:{run}:unbalanced-ordinary", [(cash, "DEBIT", 100), (receivable, "CREDIT", 90)])
             conn.commit()
             print("committed: the database did NOT reject it")
+            failures.append("an unbalanced entry committed in an ordinary session")
         except psycopg.errors.CheckViolation as error:
             print(f"rejected at commit: {error.diag.message_primary}")
 
@@ -157,10 +161,18 @@ def main() -> None:
         print(f"  {name}: BEGIN id={begin['id']}  END id={end['id']}  event_count={end['event_count']}")
         print(f"    declared per table: {declared}")
         print(f"    seen in topics:     {dict(seen)}  -> {'MATCH' if dict(seen) == declared else 'MISMATCH'}")
+        if dict(seen) != declared:
+            failures.append(f"event counts of {name} do not match its END marker")
 
     end_lsns = [int(m["id"].split(":")[1]) for m in markers if m["status"] == "END"]
     print(f"\nEND marker LSNs in topic order: rising = {end_lsns == sorted(end_lsns)} ({len(end_lsns)} markers)")
     print(f"a full END marker: {markers[-1]}")
+    if end_lsns != sorted(end_lsns):
+        failures.append("END marker LSNs do not rise in topic order")
+    if first["op"] != "c" or sum(1 for t, v in events if t.endswith(".accounts") and v["op"] == "c") != 12:
+        failures.append("the twelve platform accounts did not all arrive as creates")
+    if failures:
+        raise SystemExit("FAILED: " + "; ".join(failures))
 
 
 if __name__ == "__main__":

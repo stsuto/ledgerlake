@@ -7,9 +7,11 @@ is readable from an Iceberg table in DuckDB".
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 
 import duckdb
 import pyarrow as pa
@@ -120,6 +122,8 @@ def main() -> None:
     arrow = catalog().load_table(TABLE).scan().to_arrow()
     positions = {(t, p, o) for t, p, o in zip(arrow["topic"].to_pylist(), arrow["partition"].to_pylist(), arrow["offset"].to_pylist())}
     print(f"rows in bronze: {arrow.num_rows}, distinct (topic, partition, offset): {len(positions)}")
+    if arrow.num_rows != len(positions):
+        raise SystemExit("FAILED: bronze holds a (topic, partition, offset) twice")
 
     heading("DuckDB reads the table through the catalog")
     con = duckdb.connect()
@@ -139,7 +143,20 @@ def main() -> None:
         "SELECT extension_name, extension_version, installed_from, install_mode FROM duckdb_extensions() "
         "WHERE installed AND extension_name IN ('iceberg', 'httpfs', 'avro', 'aws', 'parquet', 'json') ORDER BY 1"
     ))
-    print(con.sql("SELECT current_setting('extension_directory') AS extension_directory, current_setting('autoinstall_known_extensions') AS autoinstall"))
+    heading("can the extension be pinned?")
+    files = con.execute(
+        "SELECT extension_name, extension_version, install_path FROM duckdb_extensions() "
+        "WHERE installed AND extension_name IN ('httpfs', 'avro', 'iceberg') ORDER BY CASE extension_name WHEN 'httpfs' THEN 1 WHEN 'avro' THEN 2 ELSE 3 END"
+    ).fetchall()
+    # A new connection that may neither download nor auto-load anything: only the files on disk count.
+    pinned = duckdb.connect(config={"autoinstall_known_extensions": False, "autoload_known_extensions": False})
+    for name, version, path in files:
+        digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        pinned.execute(f"LOAD '{path}'")
+        print(f"{name} {version}: sha256 {digest[:16]}..., {Path(path).stat().st_size:,} bytes, loaded by path")
+    pinned.execute(f"ATTACH '{WAREHOUSE}' AS lake (TYPE iceberg, URI '{lakekeeper_url()}/catalog', AUTHORIZATION_TYPE 'none')")
+    count = pinned.execute("SELECT count(*) FROM lake.bronze.cdc_events").fetchone()[0]  # type: ignore[index]
+    print(f"with automatic install and load switched off, the files loaded by path read {count} rows from bronze")
 
 
 if __name__ == "__main__":

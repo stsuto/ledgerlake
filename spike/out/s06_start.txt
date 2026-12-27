@@ -26,3 +26,11 @@ warehouse ledgerlake: HTTP 201, endpoint http://silo.localhost:9000/, sts-enable
 
 === platform accounts (the first rows)
 accounts: inserted 12 platform accounts, after the slot
+
+=== start, from a stopped stack with the images already pulled
+
+=== start times
+docker compose up -d --wait (six services healthy): 9.4 s
+s01_setup.py (roles, schema, slot, topics, warehouse, first rows): 2.3 s
+Debezium Server, from start to streaming: 9.0 s
+total, from nothing to a capturing stack: 20.7 s
