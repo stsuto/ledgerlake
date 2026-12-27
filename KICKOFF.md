@@ -1,0 +1,63 @@
+# Kickoff guide (for the owner)
+
+How to start this project with Claude Code from this folder. The agents' rules are in `CLAUDE.md`; the spec is `SPEC.md`.
+
+## What is in this folder
+
+| File | Purpose |
+| --- | --- |
+| `SPEC.md` | The specification. Source of truth for everything that gets built. |
+| `CLAUDE.md` | Standing rules every agent reads first. |
+| `docs/review/agents/spec-reviewer.md` | The agent that reviews the spec before any code exists. Prompt 1 installs it into `.claude/agents/`. |
+| `docs/review/known-issues.md` | Issues found after the spec was drafted, with options. The reviewer weighs in on each. |
+| `docs/adr/README.md` | The format for decision records. |
+
+There is no code and no git repository yet. Both come after the review.
+
+## Before you start
+
+- Docker Desktop installed and running.
+- git.
+- `uv` (it installs the right Python by itself).
+
+The review checks these and reports what is missing, so you only need to fix what it finds.
+
+## Models
+
+The spec was drafted by Fable. The reviewer is pinned to Opus at high effort in its definition, so the review comes from a different model than the one that wrote the spec. Run the main session on whichever model you prefer.
+
+## Prompt 1: review the spec
+
+```
+Read CLAUDE.md, SPEC.md and docs/review/known-issues.md. Copy docs/review/agents/spec-reviewer.md to .claude/agents/spec-reviewer.md. Then have an agent review the spec exactly as that definition describes: use the spec-reviewer agent if this session can see it; otherwise start a general-purpose agent on Opus at high effort and give it the full text of that file as its instructions. Write no code and change no other file. When docs/checkins/M0-spec-review.md is written, give me its verdict, its blockers and its questions for me, and stop.
+```
+
+## What to do with the review
+
+1. Read the verdict and the blockers first.
+2. Decide the known issues, above all issue 2 (overlap with `payment-ledger-recon`). That decision changes two sections of the spec and milestone 1.
+3. Answer the numbered questions.
+4. Tick or reject each item in the proposed-changes checklist.
+
+A review that finds nothing is a warning sign. Ask the reviewer what it tried to break.
+
+## Prompt 2: apply the review, then the spike
+
+```
+My answers to the spec review: <your answers, including the decision on each known issue>.
+Initialise the git repository. Apply the accepted changes to SPEC.md in their own commit, and install the agreed verifier agent in .claude/agents/. Then do milestone 0, the spike, from SPEC.md: answer every open question with a running example, pin every version, and write ADR-0001. Write docs/checkins/M0.md and stop.
+```
+
+## After that: one prompt per milestone
+
+```
+Check-in M<n> reviewed. <Any answers or corrections.>
+Proceed with milestone <n+1> from SPEC.md, running independent tasks in separate worktrees. Run the verifier agent at the end and fix what it finds without editing its tests. Write docs/checkins/M<n+1>.md and stop.
+```
+
+## What to look at in each check-in
+
+1. Shortcuts, known gaps and deviations first. This is where problems are admitted.
+2. The verifier's findings.
+3. One thing by hand. After the spike: run its example yourself. After milestone 2: insert a row in Postgres and query it in the published table. After milestone 3: open an incident report and reproduce one failure with the query it gives.
+4. The git diff of the test folders since the last check-in. Look for deleted or disabled tests.
