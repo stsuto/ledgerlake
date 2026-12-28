@@ -54,6 +54,7 @@ What the Kafka client really does (confluent-kafka 2.16.2, seen in experiments a
 - One bad message stops the pipeline until a person looks. The event stays in Kafka.
 - If a topic is deleted and made again with **more** messages than the stored offset, the writer cannot tell and continues in the middle. This is why `dev down` removes all volumes together.
 - With several topics, events of a healthy topic can still be committed before the error of another one arrives. They are committed correctly, with their offsets.
+- The renewal of the credentials was also seen for real: a writer under light traffic made 334 commits in 83 minutes, 23 minutes past the end of its first credentials, without a restart. The tests simulate the expiry.
 - After an append that fails, data files that no snapshot names can stay in object storage. Nothing removes them.
 - On the owner's machine a container gets one second to stop, not Docker's documented ten. `compose.yaml` sets `stop_grace_period`. A kill would lose nothing, but it would look like a crash.
 
