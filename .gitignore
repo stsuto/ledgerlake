@@ -32,3 +32,4 @@ Thumbs.db
 
 # Git worktrees for parallel tasks inside a milestone
 .worktrees/
+.claude/worktrees/
