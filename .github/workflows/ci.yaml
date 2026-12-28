@@ -11,10 +11,8 @@ on:
   push:
   pull_request:
 
-# A newer push to the same branch replaces the run that is still going.
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+# No `concurrency` block on purpose: a newer push must not cancel the run of an older one.
+# Every pushed commit gets its own full run.
 
 permissions:
   contents: read
