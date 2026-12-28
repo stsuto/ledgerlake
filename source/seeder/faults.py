@@ -97,17 +97,22 @@ def _write_in_replica_session(
         # state where a later, honest write would also skip the triggers.
         superuser_conn.execute("SET LOCAL session_replication_role = replica")
         entry_id = _insert_entry_and_lines(superuser_conn, fault, currency, lines)
-        for line in lines:
-            if line.account_id == MISSING_ACCOUNT_ID:
-                continue
+        # Counters last, one account at a time in ascending id order. Two faults on the same
+        # two accounts would otherwise each lock one and wait for the other.
+        for account_id in sorted({line.account_id for line in lines} - {MISSING_ACCOUNT_ID}):
             normal_side = superuser_conn.execute(
-                "SELECT normal_side FROM accounts WHERE id = %s FOR UPDATE", (line.account_id,)
+                "SELECT normal_side FROM accounts WHERE id = %s FOR UPDATE", (account_id,)
             ).fetchone()
             if normal_side is None:
-                raise ValueError(f"account {line.account_id} does not exist")
+                raise ValueError(f"account {account_id} does not exist")
+            change = sum(
+                balance_change(normal_side[0], line.side, line.amount_minor)
+                for line in lines
+                if line.account_id == account_id
+            )
             superuser_conn.execute(
                 "UPDATE accounts SET balance_minor = balance_minor + %s, version = version + 1 WHERE id = %s",
-                (balance_change(normal_side[0], line.side, line.amount_minor), line.account_id),
+                (change, account_id),
             )
         superuser_conn.commit()
         return entry_id

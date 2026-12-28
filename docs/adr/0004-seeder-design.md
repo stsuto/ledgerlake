@@ -40,6 +40,7 @@ The spec fixes the seeder's write protocol, its four entry types and its three f
 - Each fault takes the connection it needs: a superuser's for the two that need `session_replication_role = replica`, `ledger_app`'s for the missing counter updates.
 - The replica setting is `SET LOCAL`, so it ends with the fault's transaction.
 - `open_fault_merchant` opens a new merchant account and funds it with one ordinary capture. That capture touches platform accounts, correctly; the fault itself never does.
+- A fault updates its counters in ascending account id order, like the seeder locks its accounts. The first version updated them in line order, and the verifier made two faults deadlock each other.
 - A fault's business key starts with `fault:`, and `reversal()` refuses such an entry. The plan cannot name one anyway.
 - A fault's entry type is `CAPTURE`. The lake's contract will accept only the four known types, so an invented type would be quarantined by C1 before the check the fault is meant for.
 

@@ -15,7 +15,7 @@ import psycopg
 import pytest
 
 from source.connection import APP, SourceSettings, connect
-from source.seeder import entries
+from source.seeder import entries, faults
 from source.seeder.entries import Entry, Line, PlatformAccounts
 from source.seeder.posting import (
     Outcome,
@@ -140,3 +140,23 @@ def test_two_connections_that_open_the_same_merchant_account_get_one_account(
 
     rows = first.execute("SELECT id FROM accounts WHERE merchant_id = %s", (merchant_id,)).fetchall()
     assert rows == [(account_id,)]
+
+
+def test_a_fault_updates_its_counters_in_ascending_id_order(
+    source: SourceSettings, first: psycopg.Connection, observer: psycopg.Connection, eur: PlatformAccounts
+) -> None:
+    """Found by the verifier: two unbalanced-entry faults on the same two accounts, with debit
+    and credit swapped, deadlocked when the counters were updated in line order."""
+    low = faults.open_fault_merchant(first, eur, 10_000)
+    high = faults.open_fault_merchant(first, eur, 10_000)
+    assert low < high
+
+    first.execute("SELECT id FROM accounts WHERE id = %s FOR UPDATE", (low,))
+    with connect(source, SUPERUSER) as superuser, ThreadPoolExecutor(max_workers=1) as pool:
+        # The fault's lines name the higher account first.
+        other = pool.submit(faults.inject_unbalanced_entry, superuser, "EUR", high, low, 100, 90)
+        wait_until_blocked(observer, superuser.info.backend_pid)
+        # NOWAIT: an error at once if the fault holds the higher account while it waits.
+        first.execute("SELECT id FROM accounts WHERE id = %s FOR UPDATE NOWAIT", (high,))
+        first.commit()
+        other.result(timeout=30)
