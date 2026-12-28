@@ -44,6 +44,8 @@ The spike had to choose between real alternatives in seven places.
 | psycopg | 3.3.11 | PyPI, with the `binary` extra | |
 | uv | 0.13.1 | on this machine | |
 
+Pins added after the spike: the development tools and the CI actions of milestone 1 are in ADR-0003.
+
 The digests and sizes are in `spike/out/s06_images.txt`, from `uv run --env-file .env python steps/s06_measure.py images`. Sizes are as `docker image inspect` reports them. `docker image ls` shows the unpacked size, which is larger: 2.24 GB for Debezium Server. All 31 resolved Python packages are locked in `spike/uv.lock`.
 
 The registries were queried on 2026-12-27. They confirm the first review's findings: `minio/minio` on Docker Hub returns 404, the `minio/minio` and `redpanda-data/redpanda` repositories on GitHub are archived, and `pgsty/silo` and `lakekeeper/lakekeeper` are active.
