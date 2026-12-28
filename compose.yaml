@@ -167,6 +167,9 @@ services:
     # starts again. Five attempts cover a passing fault; a permanent one, such as a stored
     # offset that no longer exists, must stay visible as a stopped container.
     restart: on-failure:5
+    # Time to finish the batch in progress after SIGTERM. Written out because the default is not
+    # the same everywhere: on the owner's machine a container gets one second and not ten.
+    stop_grace_period: 10s
     depends_on:
       silo:
         condition: service_healthy
