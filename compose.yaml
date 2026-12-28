@@ -1,0 +1,183 @@
+# The whole stack. `uv run ledgerlake dev up` starts it in the right order; do not start it by
+# hand, because Debezium must not start before the replication slot exists (SPEC.md).
+#
+# Every image is pinned. The versions and digests are recorded in ADR-0001 and ADR-0005.
+# Ports are published on 127.0.0.1 only: these are local-only passwords and a catalog without
+# authentication.
+name: ledgerlake
+
+services:
+  source-db:
+    image: postgres:18.7
+    # wal_level=logical is what lets Debezium read row changes from the WAL.
+    command: ["postgres", "-c", "wal_level=logical"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${SOURCE_DB_SUPERUSER_PASSWORD}
+      POSTGRES_DB: ledger
+    ports:
+      - "127.0.0.1:${SOURCE_DB_PORT}:5432"
+    healthcheck:
+      # Over TCP on purpose: while the image initialises the cluster it runs a temporary server
+      # that listens on the Unix socket only, and a check through the socket would pass too early.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d ledger"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      # The Postgres 18 image keeps its data in a subdirectory of this path, not in .../data.
+      - source-db-data:/var/lib/postgresql
+
+  kafka-volume-init:
+    # The Kafka image runs as uid 1000 and has no data directory, so Docker creates the named
+    # volume owned by root and the broker cannot write to it. This one-shot container hands the
+    # volume to uid 1000.
+    image: apache/kafka-native:4.4.0
+    user: root
+    entrypoint: ["chown", "1000:1000", "/var/lib/kafka/data"]
+    restart: "no"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+
+  kafka:
+    image: apache/kafka-native:4.4.0
+    depends_on:
+      kafka-volume-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:29093"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT"
+      # Two listeners: containers use kafka:19092, the host uses 127.0.0.1. Not "localhost": on
+      # Windows that name resolves to ::1 first, and the port is published on IPv4 only.
+      KAFKA_LISTENERS: "CONTROLLER://:29093,PLAINTEXT://:19092,PLAINTEXT_HOST://:9092"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:19092,PLAINTEXT_HOST://127.0.0.1:${KAFKA_PORT}"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # A topic that does not exist is an error, not something to create silently.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: "/var/lib/kafka/data"
+    ports:
+      - "127.0.0.1:${KAFKA_PORT}:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+
+  silo:
+    image: pgsty/silo:RELEASE.2026-12-26T00-00-00Z
+    command: ["server", "/data", "--address", ":${SILO_PORT}"]
+    environment:
+      MINIO_ROOT_USER: ${SILO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${SILO_ROOT_PASSWORD}
+    ports:
+      - "127.0.0.1:${SILO_PORT}:${SILO_PORT}"
+    networks:
+      default:
+        # The same name resolves to this container inside the network and to 127.0.0.1 on the
+        # host, so the one S3 address that Lakekeeper hands out works in both places.
+        aliases: ["silo.localhost"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:${SILO_PORT}/minio/health/live"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - silo-data:/data
+
+  catalog-db:
+    image: postgres:18.7
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${CATALOG_DB_PASSWORD}
+      POSTGRES_DB: catalog
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d catalog"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - catalog-db-data:/var/lib/postgresql
+
+  lakekeeper-migrate:
+    image: quay.io/lakekeeper/catalog:v0.15.3
+    command: ["migrate"]
+    restart: "no"
+    environment: &lakekeeper-env
+      LAKEKEEPER__PG_ENCRYPTION_KEY: ${LAKEKEEPER_ENCRYPTION_KEY}
+      LAKEKEEPER__PG_DATABASE_URL_READ: postgresql://postgres:${CATALOG_DB_PASSWORD}@catalog-db:5432/catalog
+      LAKEKEEPER__PG_DATABASE_URL_WRITE: postgresql://postgres:${CATALOG_DB_PASSWORD}@catalog-db:5432/catalog
+    depends_on:
+      catalog-db:
+        condition: service_healthy
+
+  lakekeeper:
+    image: quay.io/lakekeeper/catalog:v0.15.3
+    command: ["serve"]
+    environment: *lakekeeper-env
+    ports:
+      - "127.0.0.1:${LAKEKEEPER_PORT}:8181"
+    healthcheck:
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 2s
+      timeout: 10s
+      retries: 30
+    depends_on:
+      lakekeeper-migrate:
+        condition: service_completed_successfully
+      silo:
+        condition: service_healthy
+
+  debezium:
+    image: quay.io/debezium/server:3.8.0.Final
+    # Not part of a plain `docker compose up`: `dev up` starts it last, after it has checked
+    # that the replication slot exists. Debezium would otherwise create the slot itself at the
+    # current position, and every earlier row would be lost without an error (ADR-0001).
+    profiles: ["capture"]
+    environment:
+      SOURCE_DB_CDC_PASSWORD: ${SOURCE_DB_CDC_PASSWORD}
+      # The only JVM process of the stack. Without a limit it takes a quarter of the machine's
+      # memory as its maximum heap (ADR-0005 has the measurements).
+      JAVA_OPTS: "-Xms128m -Xmx384m"
+    volumes:
+      - ./infra/debezium/application.properties:/debezium/config/application.properties:ro
+      - debezium-data:/debezium/data
+    depends_on:
+      source-db:
+        condition: service_healthy
+
+  bronze-writer:
+    build:
+      context: .
+      dockerfile: infra/bronze-writer/Dockerfile
+    profiles: ["capture"]
+    # Shares Silo's network namespace, so that silo.localhost is loopback here too. libcurl,
+    # which PyArrow uses for S3, resolves every *.localhost name to loopback by itself and
+    # never asks Docker's DNS, so the network alias above does not work for it (ADR-0005).
+    network_mode: "service:silo"
+    environment:
+      KAFKA_BOOTSTRAP: kafka:19092
+      LAKEKEEPER_URL: http://lakekeeper:8181
+    # The writer exits after any commit error and reads its offsets from the table when it
+    # starts again. Five attempts cover a passing fault; a permanent one, such as a stored
+    # offset that no longer exists, must stay visible as a stopped container.
+    restart: on-failure:5
+    depends_on:
+      silo:
+        condition: service_healthy
+      lakekeeper:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+
+volumes:
+  source-db-data:
+  kafka-data:
+  silo-data:
+  catalog-db-data:
+  debezium-data:

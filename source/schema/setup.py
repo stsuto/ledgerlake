@@ -10,10 +10,8 @@ Order, and the role that runs each step:
     apply_schema              superuser   002_database_grants.sql
                               owner       003_ledger.sql, 004_ledgerlake.sql
     create_publication        owner       005_publication.sql
+    create_slot               cdc         the logical replication slot
     insert_platform_accounts  app         006_platform_accounts.sql
-
-Between the publication and the platform accounts, `dev up` creates the replication slot.
-That step arrives with the stack in milestone 2.
 """
 
 from __future__ import annotations
@@ -23,10 +21,15 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
-from source.connection import APP, LEDGER_ROLES, OWNER, SourceSettings, connect
+from source.connection import APP, CDC, LEDGER_ROLES, OWNER, SourceSettings, connect
 
 SCHEMA_DIR = Path(__file__).resolve().parent
 PUBLICATION = "ledgerlake"
+SLOT = "ledgerlake"
+
+
+class SlotMissing(Exception):
+    """The replication slot does not exist, so changes are not being kept for Debezium."""
 
 
 def run_sql_file(conn: psycopg.Connection, name: str) -> None:
@@ -80,10 +83,56 @@ def create_publication(settings: SourceSettings) -> None:
         run_sql_file(conn, "005_publication.sql")
 
 
+def create_slot(settings: SourceSettings, slot: str = SLOT) -> None:
+    """Create the logical replication slot, as Debezium's role, before the first row is written.
+
+    From this moment Postgres keeps every change until Debezium has read it, so the change
+    stream holds every row and no initial snapshot is needed.
+    """
+    with connect(settings, CDC, autocommit=True) as conn:
+        if _slot_exists(conn, slot):
+            return
+        # A slot starts at the current position. If rows exist, the slot was lost after they
+        # were written, and a new one would skip whatever Debezium had not read yet. Creating it
+        # here would turn a loud failure into a silent gap.
+        if _exists(conn, "SELECT EXISTS (SELECT FROM accounts)"):
+            raise SlotMissing(
+                f"replication slot {slot} does not exist, but the source already has rows. A new slot "
+                "would miss changes. Start over with `uv run ledgerlake dev down`, then `dev up`."
+            )
+        conn.execute("SELECT pg_create_logical_replication_slot(%s, 'pgoutput')", (slot,))
+
+
+def require_slot(settings: SourceSettings, slot: str = SLOT) -> None:
+    """Raise unless the slot exists in this database."""
+    with connect(settings, CDC, autocommit=True) as conn:
+        if not _slot_exists(conn, slot):
+            raise SlotMissing(f"replication slot {slot} does not exist in database {settings.database}")
+
+
+def slot_is_active(settings: SourceSettings, slot: str = SLOT) -> bool:
+    """Whether a client, Debezium, is reading from the slot at this moment."""
+    with connect(settings, CDC, autocommit=True) as conn:
+        return _exists(
+            conn, "SELECT EXISTS (SELECT FROM pg_replication_slots WHERE slot_name = %s AND active)", slot
+        )
+
+
 def insert_platform_accounts(settings: SourceSettings) -> None:
     """Insert the twelve platform accounts. The SQL leaves an existing account alone."""
     with connect(settings, APP) as conn:
         run_sql_file(conn, "006_platform_accounts.sql")
+
+
+def _slot_exists(conn: psycopg.Connection, slot: str) -> bool:
+    # A slot belongs to one database. One with the same name in another database, or one made
+    # for another plugin, is of no use to Debezium here.
+    return _exists(
+        conn,
+        "SELECT EXISTS (SELECT FROM pg_replication_slots "
+        "WHERE slot_name = %s AND database = current_database() AND plugin = 'pgoutput')",
+        slot,
+    )
 
 
 def _exists(conn: psycopg.Connection, query: str, *params: str) -> bool:

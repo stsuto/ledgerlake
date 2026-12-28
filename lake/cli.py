@@ -3,8 +3,8 @@
 Every developer command is `uv run ledgerlake dev ...`, so that the same line works in
 PowerShell and on Linux CI. There is no Makefile.
 
-Milestone 1 has `dev lint` and `dev test`. The stack commands (`dev up`, `dev seed`,
-`dev down`, `dev demo`) and the lake commands arrive with the stack in milestone 2.
+`dev up`, `dev seed` and `dev down` run the stack; `init` and `run` are the lake's own steps.
+`dev demo` and `resolve` arrive in milestones 4 and 3b.
 """
 
 from __future__ import annotations
@@ -13,9 +13,12 @@ import argparse
 import subprocess
 import sys
 from collections.abc import Sequence
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from lake import setup as lake_setup
+from lake import stack
+from lake.settings import REPO_ROOT as REPO_ROOT
+from lake.settings import load_stack_settings
+from source.seeder.traffic import DEFAULT_CONNECTIONS
 
 # The two test layers that need the compose stack (SPEC.md, "Testing and CI").
 COMPOSE_BACKED_LAYERS = ("tests/integration", "tests/scenarios")
@@ -32,10 +35,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     test.add_argument("--fast", action="store_true", help="leave out the two compose-backed layers")
     test.add_argument("pytest_args", nargs="*", help="passed on to pytest, after `--`")
 
+    dev_commands.add_parser("up", help="start the stack and set it up; can be run again")
+    dev_commands.add_parser("down", help="stop the stack and delete all its volumes")
+    seed = dev_commands.add_parser("seed", help="write traffic to the source")
+    seed.add_argument("--seed", type=int, help="repeat the plan of an earlier run; random if left out")
+    seed.add_argument("--connections", type=int, default=DEFAULT_CONNECTIONS)
+    seed.add_argument("--operations", type=int, default=50, help="operations per connection")
+    seed.add_argument("--merchants", type=int, default=5)
+
+    commands.add_parser("init", help="create the lake tables, verify the DuckDB extensions")
+
     args = parser.parse_args(argv)
+    if args.command == "init":
+        lake_setup.init(load_stack_settings())
+        return 0
     if args.dev_command == "lint":
         return lint()
-    return run_tests(fast=args.fast, pytest_args=args.pytest_args)
+    if args.dev_command == "test":
+        return run_tests(fast=args.fast, pytest_args=args.pytest_args)
+    if args.dev_command == "up":
+        stack.up(load_stack_settings())
+    elif args.dev_command == "down":
+        stack.down(load_stack_settings())
+    else:
+        stack.seed(
+            load_stack_settings(),
+            seed=args.seed,
+            connections=args.connections,
+            operations=args.operations,
+            merchants=args.merchants,
+        )
+    return 0
 
 
 def lint() -> int:

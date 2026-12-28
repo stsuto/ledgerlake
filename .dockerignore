@@ -1,0 +1,8 @@
+# Only what the bronze writer's image needs reaches the build.
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!lake
+!source
+**/__pycache__
