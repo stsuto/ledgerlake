@@ -1,24 +1,30 @@
-"""One run on a lake of its own, fed with the recorded change stream. No Kafka and no Postgres:
-these tests are about what a run does to silver."""
+"""One run on a lake of its own, fed with the recorded change stream. No Kafka and no Debezium:
+these tests are about what a run does to silver. The checkpoint is written to a real Postgres that
+holds the recorded ledger, and the test delivers it to bronze (`recorded_source.py`)."""
 
 from __future__ import annotations
 
 import json
 from typing import Any
 
+import psycopg
 import pytest
 from pyiceberg.catalog import Catalog
 
 from lake.applier import run as run_module
+from lake.applier.checkpoint import Checkpoint, CheckpointNotCaptured
 from lake.applier.publish import PublishRejected
-from lake.applier.run import Outcome, run
+from lake.applier.run import Outcome, RunResult, run
 from lake.applier.run_records import records
 from lake.audit.gate import audit
 from lake.catalog import connect_catalog
 from lake.settings import StackSettings
 from lake.tables import SILVER_LINES, LakeNames, arrow_table
+from source.connection import OWNER, RUN, connect
 from tests.fixtures.recording import bronze_rows
 from tests.integration.lakes import fill_bronze, main_snapshots, new_lake, published
+from tests.integration.recorded_source import COMMITTED_AT, RecordedSource, new_recorded_source
+from tests.support import SourceDatabases
 
 Rows = list[dict[str, Any]]
 
@@ -33,8 +39,35 @@ def names(catalog: Catalog) -> LakeNames:
     return new_lake(catalog)
 
 
+@pytest.fixture
+def recorded(
+    catalog: Catalog, names: LakeNames, databases: SourceDatabases, monkeypatch: pytest.MonkeyPatch
+) -> RecordedSource:
+    """An empty Postgres, and in every run of the test a checkpoint that arrives in bronze."""
+    recorded = new_recorded_source(catalog, names, databases)
+    monkeypatch.setattr(run_module, "take_checkpoint", recorded.take_checkpoint)
+    return recorded
+
+
+def run_once(recorded: RecordedSource) -> RunResult:
+    # Everything a run waits for here is in bronze before it waits, so a second is plenty.
+    return run(recorded.catalog, recorded.names, recorded.settings, checkpoint_timeout_seconds=1)
+
+
 def end_markers(rows: Rows) -> Rows:
     return sorted((row for row in rows if row["op"] == "END"), key=lambda row: row["lsn"])
+
+
+def bronze(catalog: Catalog, names: LakeNames) -> Rows:
+    rows: Rows = catalog.load_table(names.bronze_events).scan().to_arrow().to_pylist()
+    return rows
+
+
+def checkpoint_ids(recorded: RecordedSource) -> list[str]:
+    """The checkpoints in Postgres, oldest first."""
+    with connect(recorded.settings, RUN) as conn:
+        rows = conn.execute("SELECT id::text FROM source_checkpoints ORDER BY created_at").fetchall()
+    return [row[0] for row in rows]
 
 
 def last_images(rows: Rows, table: str) -> dict[Any, dict[str, Any]]:
@@ -58,18 +91,26 @@ def assert_silver_equals_the_recording(catalog: Catalog, names: LakeNames, rows:
         assert silver == [expected[key] for key in sorted(expected)]
 
 
-def test_a_run_publishes_every_complete_transaction(catalog: Catalog, names: LakeNames) -> None:
+def test_a_run_publishes_every_complete_transaction(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource
+) -> None:
     rows = bronze_rows()
+    recorded.commit(rows)
     fill_bronze(catalog, names, rows)
 
-    result = run(catalog, names)
+    result = run_once(recorded)
 
-    assert (result.outcome, result.transactions) == (Outcome.PUBLISHED, 37)
+    # The 37 of the recording, and the run's own checkpoint.
+    assert (result.outcome, result.transactions) == (Outcome.PUBLISHED, 38)
     assert_silver_equals_the_recording(catalog, names, rows)
     # The run record names the cursor and exactly the three snapshots that are published.
     [record] = records(catalog, names)
     assert (record["seq"], record["state"], record["run_id"]) == (1, "complete", result.run_id)
-    assert record["cursor_lsn"] == end_markers(rows)[-1]["lsn"]
+    [*_, checkpoint_marker] = end_markers(bronze(catalog, names))
+    assert checkpoint_marker["lsn"] > end_markers(rows)[-1]["lsn"]
+    assert record["cursor_lsn"] == checkpoint_marker["lsn"]
+    assert record["checkpoint_id"] == checkpoint_ids(recorded)[0]
+    assert record["checkpoint_committed_at"] == COMMITTED_AT
     assert main_snapshots(catalog, names) == {
         names.silver_accounts: record["accounts_snapshot_id"],
         names.silver_entries: record["entries_snapshot_id"],
@@ -78,22 +119,133 @@ def test_a_run_publishes_every_complete_transaction(catalog: Catalog, names: Lak
     assert json.loads(record["check_results"]) == {"I1": [], "I8": []}
 
 
-def test_a_second_run_has_nothing_to_apply(catalog: Catalog, names: LakeNames) -> None:
+def test_an_idle_second_run_publishes_its_checkpoint_and_no_new_snapshot(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource
+) -> None:
+    recorded.commit(bronze_rows())
     fill_bronze(catalog, names, bronze_rows())
-    run(catalog, names)
+    run_once(recorded)
     before = main_snapshots(catalog, names)
 
-    assert run(catalog, names).outcome is Outcome.NOTHING_TO_APPLY
+    result = run_once(recorded)
 
+    assert (result.outcome, result.transactions) == (Outcome.PUBLISHED, 1)
     assert main_snapshots(catalog, names) == before
-    assert len(records(catalog, names)) == 1
+    first, second = records(catalog, names)
+    assert (second["state"], second["seq"]) == ("complete", 2)
+    # The cursor moves past the checkpoint, so the next run does not see it again.
+    assert second["cursor_lsn"] == end_markers(bronze(catalog, names))[-1]["lsn"] > first["cursor_lsn"]
+    assert {first["checkpoint_id"], second["checkpoint_id"]} == set(checkpoint_ids(recorded))
 
 
-def test_an_empty_bronze_gives_a_run_nothing_to_do(catalog: Catalog, names: LakeNames) -> None:
-    assert run(catalog, names).outcome is Outcome.NOTHING_TO_APPLY
+def test_a_run_on_an_empty_ledger_publishes_only_its_checkpoint(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource
+) -> None:
+    before = main_snapshots(catalog, names)
+    result = run_once(recorded)
+    assert (result.outcome, result.transactions) == (Outcome.PUBLISHED, 1)
+    assert main_snapshots(catalog, names) == before
 
 
-def test_two_runs_apply_what_arrives_in_two_parts(catalog: Catalog, names: LakeNames) -> None:
+def test_a_run_stops_at_its_checkpoint(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Traffic goes on while a run waits. What commits after the checkpoint is not in its numbers,
+    so it must be left for the next run even if bronze has it already."""
+    rows = bronze_rows()
+    middle = end_markers(rows)[18]["lsn"]
+    recorded.commit([row for row in rows if row["lsn"] <= middle])
+    fill_bronze(catalog, names, [row for row in rows if row["lsn"] <= middle])
+
+    def more_arrives_after_the_checkpoint(conn: psycopg.Connection) -> Checkpoint:
+        checkpoint = recorded.take_checkpoint(conn)
+        fill_bronze(catalog, names, [row for row in rows if row["lsn"] > middle])
+        return checkpoint
+
+    monkeypatch.setattr(run_module, "take_checkpoint", more_arrives_after_the_checkpoint)
+
+    result = run_once(recorded)
+
+    assert (result.outcome, result.transactions) == (Outcome.PUBLISHED, 20)
+    [record] = records(catalog, names)
+    assert middle < record["cursor_lsn"] < end_markers(rows)[19]["lsn"]
+
+
+def test_a_checkpoint_that_never_arrives_ends_the_run_without_a_trace(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded.commit(bronze_rows())
+    fill_bronze(catalog, names, bronze_rows())
+    monkeypatch.setattr(run_module, "take_checkpoint", recorded.take_checkpoint_without_capture)
+    before = main_snapshots(catalog, names)
+
+    with pytest.raises(CheckpointNotCaptured, match=r"not in bronze after 1 s.*Debezium"):
+        run_once(recorded)
+
+    assert len(checkpoint_ids(recorded)) == 1
+    assert records(catalog, names) == []
+    assert main_snapshots(catalog, names) == before
+
+
+def test_a_run_waits_for_every_transaction_before_its_checkpoint(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource
+) -> None:
+    """One event has not arrived, and the checkpoint, which was written later, has. Applying the
+    checkpoint would move the cursor past the transaction that is not complete."""
+    rows = bronze_rows()
+    late = next(row for row in rows if row["source_table"] == "journal_lines")
+    recorded.commit(rows)
+    fill_bronze(catalog, names, [row for row in rows if row is not late])
+    before = main_snapshots(catalog, names)
+
+    with pytest.raises(CheckpointNotCaptured, match=f"source transaction {late['source_tx_id']} "):
+        run_once(recorded)
+    assert records(catalog, names) == []
+    assert main_snapshots(catalog, names) == before
+
+    # When it arrives, the next run applies everything, the first run's checkpoint included.
+    fill_bronze(catalog, names, [late])
+    assert run_once(recorded).transactions == 39
+    assert_silver_equals_the_recording(catalog, names, rows)
+
+
+def test_a_source_schema_that_breaks_the_contract_blocks_the_run_before_it_reads_bronze(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded.commit(bronze_rows())
+    fill_bronze(catalog, names, bronze_rows())
+    with connect(recorded.settings, OWNER) as conn:
+        conn.execute("ALTER TABLE journal_lines ALTER COLUMN amount_minor TYPE numeric")
+
+    def must_not_be_called(*args: Any) -> None:
+        raise AssertionError("the run went on to bronze")
+
+    monkeypatch.setattr(run_module, "wait_for_checkpoint", must_not_be_called)
+    before = main_snapshots(catalog, names)
+
+    result = run_once(recorded)
+
+    assert (result.outcome, result.reason) == (Outcome.BLOCKED, "failed checks: C5")
+    assert main_snapshots(catalog, names) == before
+    assert checkpoint_ids(recorded) == []
+    [record] = records(catalog, names)
+    assert (record["state"], record["reason"], record["cursor_lsn"]) == ("blocked", result.reason, 0)
+    assert record["checkpoint_id"] is None
+    assert json.loads(record["check_results"]) == {
+        "C5": [
+            {
+                "table_name": "journal_lines",
+                "column_name": "amount_minor",
+                "expected": "bigint NOT NULL",
+                "found": "numeric NOT NULL",
+            }
+        ]
+    }
+
+
+def test_two_runs_apply_what_arrives_in_two_parts(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource
+) -> None:
     rows = bronze_rows()
     middle = end_markers(rows)[18]["lsn"]
     # Cut the stream at one position in the log. Source transactions overlap, so some that end
@@ -102,23 +254,26 @@ def test_two_runs_apply_what_arrives_in_two_parts(catalog: Catalog, names: LakeN
     second = [row for row in rows if row["lsn"] > middle]
     open_at_the_cut = {r["source_tx_id"] for r in first} & {r["source_tx_id"] for r in second}
     assert open_at_the_cut
+    recorded.commit(first)
     fill_bronze(catalog, names, first)
-    assert run(catalog, names).transactions == 19
+    assert run_once(recorded).transactions == 19 + 1  # and the checkpoint
     applied = {row["source_tx_id"] for row in end_markers(rows)[:19]}
     assert open_at_the_cut.isdisjoint(applied)
 
+    recorded.commit(rows)
     fill_bronze(catalog, names, second)
     # A redelivery after the first run: the same events again, at new offsets.
     fill_bronze(catalog, names, [{**row, "offset": row["offset"] + 1000} for row in first])
-    assert run(catalog, names).transactions == 18
+    assert run_once(recorded).transactions == 18 + 1
 
     assert_silver_equals_the_recording(catalog, names, rows)
     assert [record["seq"] for record in records(catalog, names)] == [1, 2]
 
 
 def test_an_unbalanced_entry_blocks_the_run_and_main_does_not_move(
-    catalog: Catalog, names: LakeNames
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource
 ) -> None:
+    recorded.commit(bronze_rows())
     rows = bronze_rows()
     broken = next(row for row in rows if row["source_table"] == "journal_lines")
     image = json.loads(broken["after"])
@@ -126,7 +281,7 @@ def test_an_unbalanced_entry_blocks_the_run_and_main_does_not_move(
     fill_bronze(catalog, names, rows)
     before = main_snapshots(catalog, names)
 
-    result = run(catalog, names)
+    result = run_once(recorded)
 
     assert (result.outcome, result.reason) == (Outcome.BLOCKED, "failed checks: I1")
     assert main_snapshots(catalog, names) == before
@@ -138,12 +293,15 @@ def test_an_unbalanced_entry_blocks_the_run_and_main_does_not_move(
     assert f"audit_{result.run_id}" in catalog.load_table(names.silver_lines).metadata.refs
 
     # Bronze still holds the entry, so the next run blocks again. It drops the old branches.
-    again = run(catalog, names)
+    again = run_once(recorded)
     assert again.outcome is Outcome.BLOCKED
     assert set(catalog.load_table(names.silver_lines).metadata.refs) == {"main", f"audit_{again.run_id}"}
 
 
-def test_a_row_that_silver_already_has_blocks_the_run_on_i8(catalog: Catalog, names: LakeNames) -> None:
+def test_a_row_that_silver_already_has_blocks_the_run_on_i8(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource
+) -> None:
+    recorded.commit(bronze_rows())
     rows = bronze_rows()
     entry_id = json.loads(next(r for r in rows if r["source_table"] == "journal_lines")["after"])["entry_id"]
     images = [json.loads(row["after"]) for row in rows if row["source_table"] == "journal_lines"]
@@ -152,7 +310,7 @@ def test_a_row_that_silver_already_has_blocks_the_run_on_i8(catalog: Catalog, na
     catalog.load_table(names.silver_lines).append(arrow_table(SILVER_LINES, lines))
     fill_bronze(catalog, names, rows)
 
-    result = run(catalog, names)
+    result = run_once(recorded)
 
     # I8 alone: an entry whose lines are all there twice is still balanced, so I1 passes.
     assert (result.outcome, result.reason) == (Outcome.BLOCKED, "failed checks: I8")
@@ -160,7 +318,10 @@ def test_a_row_that_silver_already_has_blocks_the_run_on_i8(catalog: Catalog, na
 
 
 @pytest.mark.parametrize("change", ["delete", "snapshot read"])
-def test_a_change_the_run_cannot_apply_blocks_it(catalog: Catalog, names: LakeNames, change: str) -> None:
+def test_a_change_the_run_cannot_apply_blocks_it(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource, change: str
+) -> None:
+    recorded.commit(bronze_rows())
     rows = bronze_rows()
     line = next(row for row in rows if row["source_table"] == "journal_lines")
     if change == "delete":
@@ -171,7 +332,7 @@ def test_a_change_the_run_cannot_apply_blocks_it(catalog: Catalog, names: LakeNa
     fill_bronze(catalog, names, rows)
     before = main_snapshots(catalog, names)
 
-    result = run(catalog, names)
+    result = run_once(recorded)
 
     assert result.outcome is Outcome.BLOCKED
     assert records(catalog, names)[-1]["reason"] == result.reason
@@ -179,8 +340,9 @@ def test_a_change_the_run_cannot_apply_blocks_it(catalog: Catalog, names: LakeNa
 
 
 def test_a_run_that_lost_the_race_records_that_it_was_blocked(
-    catalog: Catalog, names: LakeNames, monkeypatch: pytest.MonkeyPatch
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    recorded.commit(bronze_rows())
     fill_bronze(catalog, names, bronze_rows())
 
     def audit_while_another_run_publishes(*args: Any) -> Any:
@@ -193,7 +355,7 @@ def test_a_run_that_lost_the_race_records_that_it_was_blocked(
         return checks
 
     monkeypatch.setattr(run_module, "audit", audit_while_another_run_publishes)
-    result = run(catalog, names)
+    result = run_once(recorded)
 
     assert result.outcome is Outcome.BLOCKED
     assert result.reason is not None
@@ -202,8 +364,9 @@ def test_a_run_that_lost_the_race_records_that_it_was_blocked(
 
 
 def test_a_publish_rejected_half_way_is_not_recorded_as_blocked(
-    catalog: Catalog, names: LakeNames, monkeypatch: pytest.MonkeyPatch
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    recorded.commit(bronze_rows())
     fill_bronze(catalog, names, bronze_rows())
 
     def reject_the_second_table(*args: Any) -> None:
@@ -211,5 +374,5 @@ def test_a_publish_rejected_half_way_is_not_recorded_as_blocked(
 
     monkeypatch.setattr(run_module, "publish", reject_the_second_table)
     with pytest.raises(PublishRejected):
-        run(catalog, names)
+        run_once(recorded)
     assert records(catalog, names) == []

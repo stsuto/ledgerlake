@@ -7,14 +7,24 @@ other, so its place in commit order says exactly which source transactions the n
 
 from __future__ import annotations
 
+import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, NamedTuple
 
 import psycopg
 from psycopg.types.json import Jsonb
+from pyiceberg.catalog import Catalog
 
+from lake.applier.assembly import SourceTransaction, assemble
+from lake.applier.bronze_reader import end_marker, pending_rows
 from lake.audit.source_schema import offending_columns
+from lake.tables import LakeNames
+
+TIMEOUT_SECONDS = 120  # the default of `ledgerlake run --checkpoint-timeout`
+POLL_SECONDS = 0.5
 
 
 class Totals(NamedTuple):
@@ -41,6 +51,17 @@ class SchemaMismatch(Exception):
         columns = ", ".join(f"{row['table_name']}.{row['column_name']}" for row in offending)
         super().__init__(f"the source schema does not match the contract: {columns}")
         self.offending = offending
+
+
+class CheckpointNotCaptured(Exception):
+    """The checkpoint, or a source transaction before it, is not complete in bronze in time."""
+
+
+@dataclass(frozen=True)
+class CapturedCheckpoint:
+    # Everything the run has to apply, in commit order. The checkpoint's own is the last.
+    transactions: list[SourceTransaction]
+    committed_at: datetime  # when Postgres committed the checkpoint
 
 
 def take_checkpoint(conn: psycopg.Connection) -> Checkpoint:
@@ -95,3 +116,41 @@ def _read_ledger(conn: psycopg.Connection) -> Checkpoint:
         totals={currency: Totals(int(debits), int(credits_)) for currency, debits, credits_ in totals},
         balances=dict(balances),
     )
+
+
+def wait_for_checkpoint(
+    catalog: Catalog, names: LakeNames, checkpoint: Checkpoint, cursor: int, timeout_seconds: int
+) -> CapturedCheckpoint:
+    """Wait until bronze holds the checkpoint's source transaction and every earlier one, whole."""
+    source_tx_id = checkpoint.source_tx_id
+    deadline = time.monotonic() + timeout_seconds
+    problem = (
+        "its END marker has not arrived. Look at Debezium and at the bronze writer: is each of them "
+        "running, and what does its log say?"
+    )
+    while True:
+        # Only the marker at first. It is one row, and what is pending can be the whole of bronze.
+        marker = end_marker(catalog, names, source_tx_id, cursor)
+        if marker is not None:
+            rows = pending_rows(catalog, names, cursor, last_lsn=marker["lsn"])
+            transactions = assemble(rows, cursor)
+            # `assemble` stops at the first transaction that is not complete. If it got as far as
+            # the checkpoint, there is none before it.
+            if transactions and transactions[-1].source_tx_id == source_tx_id:
+                return CapturedCheckpoint(transactions, marker["source_ts"])
+            problem = (
+                f"events of source transaction {_first_incomplete(rows, transactions)} are missing, "
+                "although its END marker is there. Look at the log of the bronze writer."
+            )
+        if time.monotonic() > deadline:
+            raise CheckpointNotCaptured(
+                f"checkpoint {checkpoint.id} (source transaction {source_tx_id}) is not in bronze "
+                f"after {timeout_seconds} s: {problem}"
+            )
+        time.sleep(POLL_SECONDS)
+
+
+def _first_incomplete(rows: Sequence[dict[str, Any]], complete: Sequence[SourceTransaction]) -> int:
+    applied = {transaction.end_lsn for transaction in complete}
+    markers = [row for row in rows if row["op"] == "END" and row["lsn"] not in applied]
+    return int(min(markers, key=lambda row: row["lsn"])["source_tx_id"])

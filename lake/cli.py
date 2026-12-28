@@ -16,6 +16,7 @@ from collections.abc import Sequence
 
 from lake import setup as lake_setup
 from lake import stack
+from lake.applier.checkpoint import TIMEOUT_SECONDS, CheckpointNotCaptured
 from lake.applier.run import Outcome, run
 from lake.catalog import connect_catalog
 from lake.settings import REPO_ROOT as REPO_ROOT
@@ -47,14 +48,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     seed.add_argument("--merchants", type=int, default=5)
 
     commands.add_parser("init", help="create the lake tables, verify the DuckDB extensions")
-    commands.add_parser("run", help="one applier and audit run")
+    run_command = commands.add_parser("run", help="one applier and audit run")
+    run_command.add_argument(
+        "--checkpoint-timeout",
+        type=int,
+        default=TIMEOUT_SECONDS,
+        metavar="SECONDS",
+        help="how long to wait until change capture has delivered the checkpoint (default: %(default)s)",
+    )
 
     args = parser.parse_args(argv)
     if args.command == "init":
         lake_setup.init(load_stack_settings())
         return 0
     if args.command == "run":
-        return run_once()
+        return run_once(checkpoint_timeout=args.checkpoint_timeout)
     if args.dev_command == "lint":
         return lint()
     if args.dev_command == "test":
@@ -74,9 +82,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def run_once() -> int:
-    """One run. The exit code is not zero when the run was blocked."""
-    result = run(connect_catalog(load_lake_settings()), LakeNames())
+def run_once(*, checkpoint_timeout: int) -> int:
+    """One run. The exit code is not zero when the run was blocked, or failed for want of its
+    checkpoint."""
+    catalog = connect_catalog(load_lake_settings())
+    try:
+        result = run(catalog, LakeNames(), checkpoint_timeout_seconds=checkpoint_timeout)
+    except CheckpointNotCaptured as error:
+        # The message says where to look; a traceback would only hide it.
+        print(f"run failed: {error}")
+        return 1
     print(f"run {result.run_id}: {result.outcome.value}, {result.transactions} source transactions")
     if result.reason:
         print(f"  {result.reason}")

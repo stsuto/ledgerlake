@@ -10,6 +10,7 @@ import pytest
 
 from lake import cli, stack
 from lake.applier import run as cli_run
+from lake.applier.checkpoint import CheckpointNotCaptured
 
 
 @pytest.fixture
@@ -60,13 +61,27 @@ def test_the_repository_root_is_where_pyproject_is() -> None:
     assert cli.REPO_ROOT.joinpath("pyproject.toml").is_file()
 
 
-@pytest.mark.parametrize(("outcome", "code"), [("PUBLISHED", 0), ("NOTHING_TO_APPLY", 0), ("BLOCKED", 1)])
+@pytest.mark.parametrize(("outcome", "code"), [("PUBLISHED", 0), ("BLOCKED", 1)])
 def test_a_blocked_run_exits_non_zero(monkeypatch: pytest.MonkeyPatch, outcome: str, code: int) -> None:
     result = cli_run.RunResult("id", cli_run.Outcome[outcome], 1, "why")
     monkeypatch.setattr(cli, "load_lake_settings", lambda: None)
     monkeypatch.setattr(cli, "connect_catalog", lambda _: None)
-    monkeypatch.setattr(cli, "run", lambda *_: result)
+    monkeypatch.setattr(cli, "run", lambda *_, **__: result)
     assert cli.main(["run"]) == code
+
+
+@pytest.mark.parametrize(("args", "timeout"), [([], 120), (["--checkpoint-timeout", "5"], 5)])
+def test_a_checkpoint_that_does_not_arrive_is_a_message_and_not_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], args: list[str], timeout: int
+) -> None:
+    def never_captured(*_: Any, checkpoint_timeout_seconds: int) -> None:
+        raise CheckpointNotCaptured(f"not in bronze after {checkpoint_timeout_seconds} s")
+
+    monkeypatch.setattr(cli, "load_lake_settings", lambda: None)
+    monkeypatch.setattr(cli, "connect_catalog", lambda _: None)
+    monkeypatch.setattr(cli, "run", never_captured)
+    assert cli.main(["run", *args]) == 1
+    assert f"not in bronze after {timeout} s" in capsys.readouterr().out
 
 
 def test_the_stack_commands_reach_the_stack(monkeypatch: pytest.MonkeyPatch) -> None:

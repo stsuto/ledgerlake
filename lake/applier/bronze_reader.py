@@ -12,8 +12,23 @@ from lake.tables import LakeNames
 COLUMNS = ("source_table", "op", "lsn", "source_tx_id", "key", "before", "after")
 
 
-def pending_rows(catalog: Catalog, names: LakeNames, cursor: int) -> list[dict[str, Any]]:
-    """The END markers above the cursor, and every change event of their source transactions.
+def end_marker(catalog: Catalog, names: LakeNames, source_tx_id: int, cursor: int) -> dict[str, Any] | None:
+    """The END marker of one source transaction, or None while bronze does not have it."""
+    # Above the cursor: Postgres could hand out the same id again after 2^32 transactions.
+    marker = f"source_table = '{MARKER_TABLE}' AND op = 'END' AND source_tx_id = {source_tx_id}"
+    scan = catalog.load_table(names.bronze_events).scan(
+        f"{marker} AND lsn > {cursor}", selected_fields=("lsn", "source_ts")
+    )
+    # Debezium can send the marker twice. Both say the same.
+    rows: list[dict[str, Any]] = scan.to_arrow().to_pylist()
+    return rows[0] if rows else None
+
+
+def pending_rows(
+    catalog: Catalog, names: LakeNames, cursor: int, last_lsn: int | None = None
+) -> list[dict[str, Any]]:
+    """The END markers above the cursor, up to and including the one at `last_lsn` if it is given,
+    and every change event of their source transactions.
 
     The events are chosen by transaction id and not by LSN. Source transactions overlap, so a
     transaction that commits after the cursor can have events that lie before it.
@@ -30,7 +45,8 @@ def pending_rows(catalog: Catalog, names: LakeNames, cursor: int) -> list[dict[s
         rows: list[dict[str, Any]] = scan.to_arrow().to_pylist()
         return rows
 
-    markers = read(f"source_table = '{MARKER_TABLE}' AND op = 'END' AND lsn > {cursor}")
+    up_to_last = "" if last_lsn is None else f" AND lsn <= {last_lsn}"
+    markers = read(f"source_table = '{MARKER_TABLE}' AND op = 'END' AND lsn > {cursor}{up_to_last}")
     if not markers:
         return []
     wanted = {marker["source_tx_id"] for marker in markers}
