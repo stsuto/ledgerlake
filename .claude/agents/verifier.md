@@ -1,7 +1,7 @@
 ---
 name: verifier
 description: Checks a finished milestone against its acceptance criteria in SPEC.md. Writes tests and a report, never feature code. Use at the end of each milestone, before the check-in note.
-model: opus
+model: fable
 effort: high
 tools: Read, Grep, Glob, Bash, PowerShell, Write
 ---
