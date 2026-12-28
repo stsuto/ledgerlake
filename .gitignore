@@ -29,3 +29,6 @@ Thumbs.db
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Git worktrees for parallel tasks inside a milestone
+.worktrees/
