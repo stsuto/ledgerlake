@@ -3,6 +3,7 @@ tables". Through the real commands, as a person would run them."""
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -71,6 +72,7 @@ def test_a_run_right_after_traffic_waits_for_all_of_it(lake_stack: StackSettings
     assert_silver_equals_source(lake_stack, catalog)
     record = records(catalog, names)[-1]
     assert record["state"] == "complete"
+    assert json.loads(record["check_results"]) == {"I1": [], "I8": [], "S1": [], "S2": []}
     with connect(lake_stack.source, RUN) as conn:
         [newest] = conn.execute(
             "SELECT id::text, created_at FROM source_checkpoints ORDER BY created_at DESC LIMIT 1"

@@ -116,7 +116,7 @@ def test_a_run_publishes_every_complete_transaction(
         names.silver_entries: record["entries_snapshot_id"],
         names.silver_lines: record["lines_snapshot_id"],
     }
-    assert json.loads(record["check_results"]) == {"I1": [], "I8": []}
+    assert json.loads(record["check_results"]) == {"I1": [], "I8": [], "S1": [], "S2": []}
 
 
 def test_an_idle_second_run_publishes_its_checkpoint_and_no_new_snapshot(
@@ -283,12 +283,16 @@ def test_an_unbalanced_entry_blocks_the_run_and_main_does_not_move(
 
     result = run_once(recorded)
 
-    assert (result.outcome, result.reason) == (Outcome.BLOCKED, "failed checks: I1")
+    assert (result.outcome, result.reason) == (Outcome.BLOCKED, "failed checks: I1, S1, S2")
     assert main_snapshots(catalog, names) == before
     assert published(catalog, names.silver_accounts) == []
     [record] = records(catalog, names)
     assert (record["state"], record["cursor_lsn"]) == ("blocked", 0)
-    assert [row["entry_id"] for row in json.loads(record["check_results"])["I1"]] == [image["entry_id"]]
+    # The source has the right amount, so S1 names the one total and S2 the one account.
+    offending = json.loads(record["check_results"])
+    assert [row["entry_id"] for row in offending["I1"]] == [image["entry_id"]]
+    assert [row["silver"] - row["checkpoint"] for row in offending["S1"]] == [1]
+    assert [row["account_id"] for row in offending["S2"]] == [image["account_id"]]
     # The branch is kept for a person to look at.
     assert f"audit_{result.run_id}" in catalog.load_table(names.silver_lines).metadata.refs
 
@@ -296,6 +300,40 @@ def test_an_unbalanced_entry_blocks_the_run_and_main_does_not_move(
     again = run_once(recorded)
     assert again.outcome is Outcome.BLOCKED
     assert set(catalog.load_table(names.silver_lines).metadata.refs) == {"main", f"audit_{again.run_id}"}
+
+
+@pytest.mark.parametrize("position", ["middle", "last"])
+def test_a_source_transaction_that_never_reached_bronze_blocks_the_run(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource, position: str
+) -> None:
+    """What a replication slot that moved ahead leaves: events and END marker are both absent, so
+    nothing in bronze shows a gap, and every check on silver alone passes."""
+    rows = bronze_rows()
+    posted = {row["source_tx_id"] for row in rows if row["source_table"] == "journal_entries"}
+    in_commit_order = [row["source_tx_id"] for row in end_markers(rows) if row["source_tx_id"] in posted]
+    lost = in_commit_order[len(in_commit_order) // 2 if position == "middle" else -1]
+    lost_lines = [
+        json.loads(row["after"])
+        for row in rows
+        if row["source_tx_id"] == lost and row["source_table"] == "journal_lines"
+    ]
+    recorded.commit(rows)
+    fill_bronze(catalog, names, [row for row in rows if row["source_tx_id"] != lost])
+    before = main_snapshots(catalog, names)
+
+    result = run_once(recorded)
+
+    assert (result.outcome, result.reason) == (Outcome.BLOCKED, "failed checks: S1, S2")
+    assert main_snapshots(catalog, names) == before
+    [record] = records(catalog, names)
+    assert (record["state"], record["cursor_lsn"]) == ("blocked", 0)
+    assert record["checkpoint_id"] == checkpoint_ids(recorded)[0]
+    offending = json.loads(record["check_results"])
+    missing = {row["total"]: row["checkpoint"] - row["silver"] for row in offending["S1"]}
+    amount = sum(line["amount_minor"] for line in lost_lines if line["side"] == "DEBIT")
+    assert missing.pop("lines") == len(lost_lines)
+    assert list(missing.values()) == [amount, amount]
+    assert {row["account_id"] for row in offending["S2"]} == {line["account_id"] for line in lost_lines}
 
 
 def test_a_row_that_silver_already_has_blocks_the_run_on_i8(
@@ -312,8 +350,9 @@ def test_a_row_that_silver_already_has_blocks_the_run_on_i8(
 
     result = run_once(recorded)
 
-    # I8 alone: an entry whose lines are all there twice is still balanced, so I1 passes.
-    assert (result.outcome, result.reason) == (Outcome.BLOCKED, "failed checks: I8")
+    # Not I1: an entry whose lines are all there twice is still balanced. S1 and S2 see that silver
+    # has more than the source.
+    assert (result.outcome, result.reason) == (Outcome.BLOCKED, "failed checks: I8, S1, S2")
     assert len(published(catalog, names.silver_lines)) == len(lines)
 
 
