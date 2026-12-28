@@ -2,7 +2,7 @@
 
 Spec version 0.6 · 2026-12-28 · this file is the source of truth for the repo
 
-Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, a fifth Debezium setting, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. No acceptance criterion changed.
+Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. No acceptance criterion changed.
 
 ## Summary and goals
 
@@ -215,7 +215,7 @@ Change capture:
 - The captured tables have `REPLICA IDENTITY FULL`, so the `before` image of an update is complete. `tombstones.on.delete` is off.
 - One journal entry is one source transaction in the stream: one insert on `journal_entries`, its inserts on `journal_lines`, and one update on `accounts` for each account it touches.
 
-Five Debezium settings are set explicitly, because their defaults are wrong for this design (F25; the last one from ADR-0005):
+Four Debezium settings are set explicitly, because their defaults are wrong for this design (F25):
 
 | Setting | Value | Why |
 | --- | --- | --- |
@@ -223,7 +223,6 @@ Five Debezium settings are set explicitly, because their defaults are wrong for 
 | `slot.name` | The slot created in setup | The default name would make Debezium create a second slot at the current position |
 | `publication.autocreate.mode` | `disabled` | A wrong publication name stops the connector instead of creating a publication for all tables |
 | `skipped.operations` | `none` | By default truncates are dropped, and a truncate would then never reach bronze |
-| `offset.mismatch.strategy` | `trust_offset` | By default Debezium streams on when the slot is ahead of its stored offset, and the changes in between are lost without an error. With this value it stops |
 
 Bronze table `bronze.cdc_events` has one fixed envelope schema for every source table:
 
@@ -551,7 +550,7 @@ What the spike did not cover is listed in ADR-0001, section 4. The main item is 
 
 Two findings changed this spec beyond the answers:
 
-- Debezium creates a missing slot by itself, without an error. `dev up` step 7 guards against it. A slot that is lost while the pipeline runs is not guarded in milestone 2; from milestone 3a, S1 should block the run, because the lines written in the gap are in the checkpoint’s count and not in silver. Milestone 2 tried Debezium’s offset mismatch strategy, which its log names; the result is a fifth setting under "CDC and bronze layer", and the runs are in ADR-0005.
+- Debezium creates a missing slot by itself, without an error. `dev up` step 7 guards against it. A slot that is lost while the pipeline runs is not guarded in milestone 2; from milestone 3a, S1 should block the run, because the lines written in the gap are in the checkpoint’s count and not in silver. Milestone 2 tried Debezium’s offset mismatch strategy, which its log names. Debezium stops by itself when the slot was dropped and made again. When the slot was only moved past the stored offset, it streams on under the default and under `trust_offset`, and logs a warning. The setting is therefore left alone (ADR-0005).
 - A transaction can have more than one BEGIN marker after Debezium loses its offsets. Nothing counts BEGIN markers: completeness uses the END marker only.
 
 ## Out of scope for the MVP
