@@ -41,7 +41,7 @@ def connect_duckdb(extension_dir: Path = EXTENSION_DIR) -> duckdb.DuckDBPyConnec
     )
 
 
-def install_and_verify(extension_dir: Path = EXTENSION_DIR, checksums_file: Path = CHECKSUMS_FILE) -> None:
+def install_and_verify(extension_dir: Path = EXTENSION_DIR, checksums_file: Path | None = None) -> None:
     """Install what is missing, then compare every file with its committed checksum."""
     extension_dir.mkdir(parents=True, exist_ok=True)
     with connect_duckdb(extension_dir) as conn:
@@ -49,11 +49,11 @@ def install_and_verify(extension_dir: Path = EXTENSION_DIR, checksums_file: Path
             conn.execute(f"INSTALL {name}")  # does nothing if the file is there
         platform = _platform(conn)
         files = _installed_files(conn)
-    expected = _read_checksums(checksums_file)
+    expected = _read_checksums(checksums_file or CHECKSUMS_FILE)
     for name in EXTENSIONS:
         wanted = expected.get(f"{platform}/{name}")
         if wanted is None:
-            raise ChecksumMismatch(f"no checksum for {platform}/{name} in {checksums_file}")
+            raise ChecksumMismatch(f"no checksum for {platform}/{name} in {checksums_file or CHECKSUMS_FILE}")
         actual = hashlib.sha256(files[name].read_bytes()).hexdigest()
         if actual != wanted:
             raise ChecksumMismatch(
