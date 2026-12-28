@@ -1,0 +1,56 @@
+"""The developer commands build the right tool invocations and pass exit codes on."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from typing import Any
+
+import pytest
+
+from lake import cli
+
+
+@pytest.fixture
+def calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Record the commands instead of running them. Each returns the exit code in `codes`."""
+    recorded: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        assert kwargs["cwd"] == cli.REPO_ROOT
+        recorded.append(command)
+        code = 3 if command[2:4] == ["ruff", "format"] else 0
+        return subprocess.CompletedProcess(command, code)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    return recorded
+
+
+def test_lint_runs_all_three_checks_and_fails_if_one_fails(calls: list[list[str]]) -> None:
+    assert cli.main(["dev", "lint"]) == 3
+    assert calls == [
+        [sys.executable, "-m", "ruff", "check", "."],
+        [sys.executable, "-m", "ruff", "format", "--check", "."],
+        [sys.executable, "-m", "mypy"],
+    ]
+
+
+def test_test_runs_every_layer(calls: list[list[str]]) -> None:
+    assert cli.main(["dev", "test"]) == 0
+    assert calls == [[sys.executable, "-m", "pytest"]]
+
+
+def test_fast_leaves_out_the_two_compose_backed_layers(calls: list[list[str]]) -> None:
+    assert cli.main(["dev", "test", "--fast"]) == 0
+    assert calls == [
+        [sys.executable, "-m", "pytest", "--ignore=tests/integration", "--ignore=tests/scenarios"]
+    ]
+
+
+def test_arguments_after_a_double_dash_go_to_pytest(calls: list[list[str]]) -> None:
+    assert cli.main(["dev", "test", "--", "-k", "balanced", "tests/source"]) == 0
+    assert calls == [[sys.executable, "-m", "pytest", "-k", "balanced", "tests/source"]]
+
+
+def test_the_repository_root_is_where_pyproject_is() -> None:
+    assert cli.REPO_ROOT.joinpath("pyproject.toml").is_file()
