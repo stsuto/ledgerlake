@@ -42,6 +42,7 @@ Both reads of bronze use one snapshot id, because the bronze writer may commit i
 - **Two runs at once are not refused.** The ancestor check and the catalog stop the later one at the first table that both want to move. If the two runs changed different tables, that can be after a table has moved, and a person has to look. The advisory lock comes in 3a.
 - A run without a checkpoint does not know what it has not seen. It publishes what bronze holds, and if capture has stopped it says "nothing to apply" and exits 0. S1 is the check that will notice.
 - One blocked source transaction blocks every later run, because `resolve` comes in 3b. Until then the way out is `dev down`.
+- DuckDB 2.0.1 cannot read a table that has only the empty first snapshot ("Invalid Avro file block count or size"). A reader who comes before the first publish gets an error; `lake/query.py` explains it. PyIceberg reads such a table, so the run and the audit are not affected.
 - The gate reads all of silver on every run. That is fine for this size and is the price of checks that look at the whole ledger.
 
 ## 5. How to break it

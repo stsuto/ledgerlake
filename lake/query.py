@@ -30,6 +30,21 @@ def connect_lake(settings: LakeSettings) -> duckdb.DuckDBPyConnection:
     return conn
 
 
+def query(conn: duckdb.DuckDBPyConnection, sql: str) -> str:
+    """The result as text."""
+    try:
+        return str(conn.sql(sql))
+    except duckdb.InvalidInputException as error:
+        # The empty snapshot that `init` makes has a manifest list without entries, and DuckDB 2.0.1
+        # cannot read such a file. PyIceberg can, so runs and the audit are not affected.
+        if "Invalid Avro file" not in str(error):
+            raise
+        raise SystemExit(
+            "DuckDB cannot read an Iceberg table that never had a row, and a table in this query is one. "
+            "Publish something first: `uv run ledgerlake dev seed`, then `uv run ledgerlake run`."
+        ) from error
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
@@ -37,7 +52,7 @@ def main() -> None:
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(encoding="utf-8")
     with connect_lake(load_lake_settings()) as conn:
-        print(conn.sql(sys.argv[1]))
+        print(query(conn, sys.argv[1]))
 
 
 if __name__ == "__main__":

@@ -7,12 +7,14 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 from lake.applier.run_records import records
 from lake.catalog import connect_catalog
-from lake.query import connect_lake
+from lake.query import connect_lake, query
 from lake.settings import REPO_ROOT, StackSettings
 from lake.tables import LakeNames
-from tests.integration.lakes import published
+from tests.integration.lakes import new_lake, published
 from tests.integration.pipeline import (
     assert_silver_equals_source,
     source_rows,
@@ -63,3 +65,14 @@ def test_duckdb_reads_the_published_tables_through_the_catalog(lake_stack: Stack
     with connect_lake(lake_stack.lake) as conn:
         rows = conn.execute("SELECT id, balance_minor FROM silver.accounts ORDER BY id").fetchall()
     assert rows == [(row["id"], row["balance_minor"]) for row in source_rows(lake_stack, "accounts")]
+
+
+def test_a_table_that_never_had_a_row_gets_an_explanation(lake_stack: StackSettings) -> None:
+    # DuckDB's own words are "Invalid Avro file block count or size". When a new version can read
+    # such a table, this test fails and the explanation can go.
+    names = new_lake(connect_catalog(lake_stack.lake))
+    with (
+        connect_lake(lake_stack.lake) as conn,
+        pytest.raises(SystemExit, match="cannot read an Iceberg table that never had a row"),
+    ):
+        query(conn, f"SELECT count(*) FROM {names.silver_lines}")
