@@ -249,6 +249,7 @@ The bronze writer is a Python Kafka consumer that commits in micro-batches:
 - It sets `auto.offset.reset=error` and exits if a stored offset is out of range. The default would jump to the end of the topic and skip the gap silently.
 - `bronze.cdc_events` has `commit.retry.num-retries = 0`. PyIceberg otherwise retries a conflicting append, which would let a second writer with stale table state append the same offsets again. With no retries that writer fails and exits.
 - After any commit error, including a lost response, the process exits. The restart reads the offsets from the table.
+- The catalog’s credentials for object storage expire after an hour. Before that, the writer loads the table again and takes only the new credentials, never the newer metadata: refreshed metadata would let a second writer commit the same offsets (ADR-0006).
 - Only the bronze writer appends to bronze.
 
 Topics keep events for ever (`retention.ms=-1`); `dev down` is what removes them. With Kafka’s default of seven days, a writer that was stopped for longer would find its offsets gone.
