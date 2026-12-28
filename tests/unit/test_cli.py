@@ -10,6 +10,8 @@ import pytest
 
 from lake import cli, stack
 from lake.applier import run as cli_run
+from lake.applier.lock import AnotherRunIsActive
+from lake.applier.publish import PublishRejected
 
 
 @pytest.fixture
@@ -67,6 +69,26 @@ def test_a_blocked_run_exits_non_zero(monkeypatch: pytest.MonkeyPatch, outcome: 
     monkeypatch.setattr(cli, "connect_catalog", lambda _: None)
     monkeypatch.setattr(cli, "run", lambda *_: result)
     assert cli.main(["run"]) == code
+
+
+@pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        (AnotherRunIsActive("another run is active"), "run refused: another run is active"),
+        (PublishRejected("rejected", ["silver.accounts"]), "At their target: silver.accounts"),
+    ],
+)
+def test_a_run_that_could_not_run_says_why_and_exits_non_zero(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], error: Exception, text: str
+) -> None:
+    def fail(*_: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(cli, "load_lake_settings", lambda: None)
+    monkeypatch.setattr(cli, "connect_catalog", lambda _: None)
+    monkeypatch.setattr(cli, "run", fail)
+    assert cli.main(["run"]) == 1
+    assert text in capsys.readouterr().out
 
 
 def test_the_stack_commands_reach_the_stack(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from lake.applier.run_records import records
+from lake.applier.run_records import records, unfinished_publishes
 from lake.catalog import connect_catalog
 from lake.query import connect_lake, query
 from lake.settings import REPO_ROOT, StackSettings
@@ -54,7 +54,8 @@ def test_traffic_in_postgres_appears_in_published_silver(lake_stack: StackSettin
         assert len(published(catalog, names.silver_entries)) > before
         assert_silver_equals_source(lake_stack, catalog)
 
-    assert {row["state"] for row in records(catalog, names)} == {"complete"}
+    assert {row["state"] for row in records(catalog, names)} == {"publishing", "complete"}
+    assert unfinished_publishes(catalog, names) == []
     assert "nothing to apply" in ledgerlake(lake_stack, "run")
 
 

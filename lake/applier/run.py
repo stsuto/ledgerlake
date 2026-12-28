@@ -3,11 +3,8 @@
 Readers of silver see nothing of a run until `publish` moves `main`. If anything before that
 fails, or the process dies, `main` is exactly as it was.
 
-Milestone 2 has no checkpoint, no lock and no recovery (SPEC.md, "Applier and audit gate"). A run
-that dies between the publish commits and its `complete` record leaves tables ahead of the cursor.
-The next run applies the same rows again: accounts are upserted, which is harmless, but repeated
-entries or lines fail check I8, and every later run is blocked. Milestone 3a makes such a publish
-finishable.
+Publishing is three commits, so the process can also die in the middle of it. The next run then
+finishes that publish before it does anything else (`publish.recover`).
 """
 
 from __future__ import annotations
@@ -16,16 +13,21 @@ import enum
 import uuid
 from dataclasses import dataclass
 
+import psycopg
 from pyiceberg.catalog import Catalog
 
 from lake.applier.assembly import UnsupportedChange, assemble
 from lake.applier.branches import drop_audit_branches, write_branches
 from lake.applier.bronze_reader import has_snapshot_reads, pending_rows
-from lake.applier.publish import PublishRejected, publish
-from lake.applier.run_records import BLOCKED, COMPLETE, append_record, latest_cursor
+from lake.applier.lock import holds_run_lock, run_lock
+from lake.applier.publish import PublishRejected, finish_publish, recover, require_ancestors
+from lake.applier.run_records import BLOCKED, COMPLETE, PUBLISHING, append_record, latest_cursor
 from lake.applier.silver_rows import silver_rows
 from lake.audit.gate import audit
+from lake.crashpoints import crash_point
+from lake.settings import load_stack_settings
 from lake.tables import LakeNames
+from source.connection import SourceSettings
 
 
 class Outcome(enum.Enum):
@@ -43,7 +45,21 @@ class RunResult:
     reason: str | None = None
 
 
-def run(catalog: Catalog, names: LakeNames) -> RunResult:
+def run(catalog: Catalog, names: LakeNames, source: SourceSettings | None = None) -> RunResult:
+    """One run, from the lock to the last run record. Without `source`, the source database is the
+    one in `.env` and the environment.
+
+    Raises `AnotherRunIsActive` if there is one, and `PublishRejected` if an earlier publish cannot
+    be finished.
+    """
+    # One connection holds the lock from the first step to the last. Without it, two runs could
+    # each move some of the three tables.
+    with run_lock(source or load_stack_settings().source) as conn:
+        recover(catalog, names)
+        return _apply(catalog, names, conn)
+
+
+def _apply(catalog: Catalog, names: LakeNames, conn: psycopg.Connection) -> RunResult:
     run_id = uuid.uuid4().hex
     drop_audit_branches(catalog, names)
 
@@ -83,33 +99,46 @@ def run(catalog: Catalog, names: LakeNames) -> RunResult:
         )
         return RunResult(run_id, Outcome.BLOCKED, count, reason)
 
-    try:
-        publish(catalog, targets)
-    except PublishRejected as error:
-        if error.published:
-            # Some tables have moved and some have not. No record can make that right.
-            raise
-        reason = f"publish rejected: {error}"
+    # Check all that can be checked before the `publishing` record: from then on, every later run
+    # has to finish this publish before it does anything else.
+    rejected = _not_publishable(catalog, conn, targets)
+    if rejected:
         append_record(
             catalog,
             names,
             run_id=run_id,
             state=BLOCKED,
             cursor=cursor,
-            reason=reason,
+            reason=rejected,
             targets=targets,
             checks=checks,
         )
-        return RunResult(run_id, Outcome.BLOCKED, count, reason)
+        return RunResult(run_id, Outcome.BLOCKED, count, rejected)
 
-    # The new cursor is written last. Until this record exists the run does not count as done.
-    append_record(
+    crash_point("run.before_publishing_record")
+    publishing = append_record(
         catalog,
         names,
         run_id=run_id,
-        state=COMPLETE,
-        cursor=transactions[-1].end_lsn,
+        state=PUBLISHING,
+        cursor=transactions[-1].end_lsn,  # where the next run starts, once this one is complete
         targets=targets,
         checks=checks,
     )
-    return RunResult(run_id, Outcome.PUBLISHED, count)
+    crash_point("run.after_publishing_record")
+    closed = finish_publish(catalog, names, publishing)
+    outcome = Outcome.PUBLISHED if closed["state"] == COMPLETE else Outcome.BLOCKED
+    return RunResult(run_id, outcome, count, closed["reason"])
+
+
+def _not_publishable(catalog: Catalog, conn: psycopg.Connection, targets: dict[str, int]) -> str | None:
+    """Why this run may not publish, or None if it may."""
+    if not holds_run_lock(conn):
+        # The connection dropped at some point. Another run may have started since, and may be
+        # publishing right now.
+        return "the run's lock was lost: its connection to the source database dropped"
+    try:
+        require_ancestors(catalog, targets)
+    except PublishRejected as error:
+        return f"publish rejected: {error}"
+    return None

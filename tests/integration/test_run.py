@@ -8,9 +8,11 @@ from typing import Any
 
 import pytest
 from pyiceberg.catalog import Catalog
+from pyiceberg.table import Table
 
+from lake.applier import publish as publish_module
 from lake.applier import run as run_module
-from lake.applier.publish import PublishRejected
+from lake.applier.publish import PublishRejected, move_main
 from lake.applier.run import Outcome, run
 from lake.applier.run_records import records
 from lake.audit.gate import audit
@@ -67,8 +69,9 @@ def test_a_run_publishes_every_complete_transaction(catalog: Catalog, names: Lak
     assert (result.outcome, result.transactions) == (Outcome.PUBLISHED, 37)
     assert_silver_equals_the_recording(catalog, names, rows)
     # The run record names the cursor and exactly the three snapshots that are published.
-    [record] = records(catalog, names)
-    assert (record["seq"], record["state"], record["run_id"]) == (1, "complete", result.run_id)
+    publishing, record = records(catalog, names)
+    assert (publishing["seq"], publishing["state"], publishing["run_id"]) == (1, "publishing", result.run_id)
+    assert (record["seq"], record["state"], record["run_id"]) == (2, "complete", result.run_id)
     assert record["cursor_lsn"] == end_markers(rows)[-1]["lsn"]
     assert main_snapshots(catalog, names) == {
         names.silver_accounts: record["accounts_snapshot_id"],
@@ -86,7 +89,7 @@ def test_a_second_run_has_nothing_to_apply(catalog: Catalog, names: LakeNames) -
     assert run(catalog, names).outcome is Outcome.NOTHING_TO_APPLY
 
     assert main_snapshots(catalog, names) == before
-    assert len(records(catalog, names)) == 1
+    assert [record["state"] for record in records(catalog, names)] == ["publishing", "complete"]
 
 
 def test_an_empty_bronze_gives_a_run_nothing_to_do(catalog: Catalog, names: LakeNames) -> None:
@@ -113,7 +116,12 @@ def test_two_runs_apply_what_arrives_in_two_parts(catalog: Catalog, names: LakeN
     assert run(catalog, names).transactions == 18
 
     assert_silver_equals_the_recording(catalog, names, rows)
-    assert [record["seq"] for record in records(catalog, names)] == [1, 2]
+    assert [(record["seq"], record["state"]) for record in records(catalog, names)] == [
+        (1, "publishing"),
+        (2, "complete"),
+        (3, "publishing"),
+        (4, "complete"),
+    ]
 
 
 def test_an_unbalanced_entry_blocks_the_run_and_main_does_not_move(
@@ -205,11 +213,20 @@ def test_a_publish_rejected_half_way_is_not_recorded_as_blocked(
     catalog: Catalog, names: LakeNames, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fill_bronze(catalog, names, bronze_rows())
+    before = main_snapshots(catalog, names)
 
-    def reject_the_second_table(*args: Any) -> None:
-        raise PublishRejected("rejected", [names.silver_accounts])
+    def reject_the_second_table(table: Table, target: int, published: list[str]) -> None:
+        if published:
+            raise PublishRejected("rejected", published)
+        move_main(table, target, published)
 
-    monkeypatch.setattr(run_module, "publish", reject_the_second_table)
-    with pytest.raises(PublishRejected):
-        run(catalog, names)
-    assert records(catalog, names) == []
+    with monkeypatch.context() as patch:
+        patch.setattr(publish_module, "move_main", reject_the_second_table)
+        with pytest.raises(PublishRejected) as rejected:
+            run(catalog, names)
+
+    # One table has moved, so "blocked" would be wrong. The open record is what the next run needs.
+    assert rejected.value.published == [names.silver_accounts]
+    [record] = records(catalog, names)
+    assert record["state"] == "publishing"
+    assert main_snapshots(catalog, names) == before | {names.silver_accounts: record["accounts_snapshot_id"]}
