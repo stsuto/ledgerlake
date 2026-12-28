@@ -240,3 +240,11 @@ def test_s2_adds_amounts_that_do_not_fit_in_64_bits() -> None:
     assert check([account(1, balance=big)], ENTRIES, lines[:2], at)["S2"].offending == [
         balance(1, 2 * big, big, big)
     ]
+
+
+def test_an_entry_that_is_unbalanced_in_the_source_too_fails_i1_and_not_s1_or_s2() -> None:
+    """S1 and S2 judge the pipeline and not the data: silver holds what the source holds."""
+    lines = [*LINES[:2], line(3, "a", 2, "CREDIT", 4), *LINES[3:]]
+    accounts = [ACCOUNTS[0], account(2, balance=51, normal_side="CREDIT"), ACCOUNTS[2]]
+    results = check(accounts, ENTRIES, lines, checkpoint(5, {"EUR": Totals(150, 151)}, {1: 50, 2: 51, 3: 0}))
+    assert [name for name, result in results.items() if not result.passed] == ["I1"]
