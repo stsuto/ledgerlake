@@ -268,7 +268,7 @@ Only one run is active at a time. A run holds a Postgres advisory lock in the so
 One run of `ledgerlake run`:
 
 1. **Recover.** If a `publishing` record has no later record of the same run, finish that publish first, skipping each table whose `main` is already the target. Then drop every `audit_*` branch. The rule looks at that run’s own records and not at the newest record of all, because a run that lost its lock can append `blocked` after another run’s `publishing`.
-2. **Checkpoint.** Write a checkpoint in the source, which includes the source schema check C5 (see "Checkpoints"). Then wait until its source transaction and every earlier one are complete in bronze. If that does not happen within the configured time (`ledgerlake run --checkpoint-timeout`, 120 seconds by default), the run fails: it exits non-zero without a run record, and `main` is untouched.
+2. **Checkpoint.** Write a checkpoint in the source, which includes the source schema check C5 (see "Checkpoints"). Then wait until its source transaction and every earlier one are complete in bronze. If that does not happen within the configured time (`ledgerlake run --checkpoint-timeout`, 120 seconds by default), the run fails: it exits non-zero without a run record, and `main` is untouched. The same time limits the wait for each of the checkpoint’s table locks. Then check the advisory lock, because this wait is the longest part of a run: a run that has lost it appends `blocked` and writes nothing to the silver tables.
 3. **Read.** The run’s cursor is a single number: the `lsn` of the END marker of the last applied source transaction, taken from the latest `complete` run record. Take the END markers with a higher `lsn`, in that order, up to and including the checkpoint’s.
 4. **Assemble.** A source transaction is complete when bronze holds as many distinct (table, primary key, LSN) events for its transaction id as its END marker counts. Apply the longest unbroken sequence of complete transactions from the cursor and stop at the first incomplete one. Source transactions are therefore applied whole and in commit order, and a marker that arrives twice is skipped because its `lsn` is not above the cursor.
 5. **Deduplicate.** Drop repeated events by source table, primary key and LSN. For `accounts`, keep only the newest image per primary key, because an upsert rejects two rows with one key. Checks on individual changes read the full event list.
@@ -335,7 +335,7 @@ Source consistency compares a moving source with a lagging copy, so each run fix
 3. Read the line count, the debit and credit totals per currency and every account’s `balance_minor`.
 4. Insert them as one row in `source_checkpoints`, and commit.
 
-Writers wait for that moment, so every source transaction is either wholly before or wholly after the checkpoint in commit order.
+Writers wait for that moment, so every source transaction is either wholly before or wholly after the checkpoint in commit order. A writer that stays open holds up the checkpoint, and every new writer behind it, which is why the wait for the locks has a limit.
 
 Debezium captures the checkpoint row like any other change. The run applies source transactions up to and including it and compares silver with the numbers it read in that transaction. There is no watermark and no grace period. The checkpoint’s commit time, which the run record keeps, is the time on its END marker.
 
