@@ -28,12 +28,15 @@ def running_stack() -> Iterator[StackSettings]:
     overrides = {"COMPOSE_PROJECT_NAME": f"ledgerlake-test-{folder}", **_free_ports()}
     with mock.patch.dict(os.environ, overrides):
         settings = load_stack_settings(ENV_EXAMPLE)
-    stack.down(settings)  # what an interrupted test run may have left behind
-    try:
-        stack.up(settings)
-        yield settings
-    finally:
-        stack.down(settings)
+    # For the whole session, not only while the settings are read: `run` finds the source database
+    # through the environment, and must find this stack's and never the developer's.
+    with mock.patch.dict(os.environ, settings.env):
+        stack.down(settings)  # what an interrupted test run may have left behind
+        try:
+            stack.up(settings)
+            yield settings
+        finally:
+            stack.down(settings)
 
 
 def _free_ports() -> dict[str, str]:

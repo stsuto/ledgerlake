@@ -100,8 +100,8 @@ SILVER_LINES = Schema(
 )
 
 # One row per state change of a run (SPEC.md, "Publishing"). The columns that hold a list or a
-# set of results are JSON text. Milestone 2 writes no checkpoint and quarantines nothing, so
-# those columns stay empty until milestones 3a and 3b.
+# set of results are JSON text. Nothing is quarantined before milestone 3b, so those two columns
+# stay empty until then.
 AUDIT_RUNS = Schema(
     NestedField(1, "seq", LongType(), required=True),
     NestedField(2, "run_id", StringType(), required=True),

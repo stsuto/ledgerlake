@@ -16,6 +16,10 @@ from pyiceberg.catalog import Catalog
 from lake.audit.gate import CheckResult
 from lake.tables import AUDIT_RUNS, LakeNames, arrow_table
 
+# A run that passed its audit writes `publishing` before it moves the first table and `complete`
+# after the last. `publishing` without a later record of the same run is a publish that died half
+# way, and the next run finishes it.
+PUBLISHING = "publishing"
 COMPLETE = "complete"
 BLOCKED = "blocked"
 
@@ -42,6 +46,8 @@ def append_record(
     reason: str | None = None,
     targets: Mapping[str, int] | None = None,
     checks: Sequence[CheckResult] = (),
+    checkpoint_id: str | None = None,
+    checkpoint_committed_at: datetime | None = None,
 ) -> None:
     # `seq` is computed from the same loaded table that is appended to, and the table has no
     # commit retries. If another run appended in between, this commit fails instead of writing
@@ -55,10 +61,12 @@ def append_record(
         "state": state,
         "reason": reason,
         "cursor_lsn": cursor,
+        "checkpoint_id": checkpoint_id,
         "accounts_snapshot_id": snapshots.get(names.silver_accounts),
         "entries_snapshot_id": snapshots.get(names.silver_entries),
         "lines_snapshot_id": snapshots.get(names.silver_lines),
         "check_results": json.dumps({check.check: check.offending for check in checks}, default=str),
+        "checkpoint_committed_at": checkpoint_committed_at,
         "recorded_at": datetime.now(UTC),
     }
     table.append(arrow_table(AUDIT_RUNS, [row]))
