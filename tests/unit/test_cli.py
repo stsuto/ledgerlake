@@ -44,7 +44,10 @@ def test_test_runs_every_layer(calls: list[list[str]]) -> None:
 def test_fast_leaves_out_the_two_compose_backed_layers(calls: list[list[str]]) -> None:
     assert cli.main(["dev", "test", "--fast"]) == 0
     assert calls == [
-        [sys.executable, "-m", "pytest", "--ignore=tests/integration", "--ignore=tests/scenarios"]
+        [
+            *(sys.executable, "-m", "pytest", "--ignore=tests/integration", "--ignore=tests/scenarios"),
+            *("-m", "not stack"),
+        ]
     ]
 
 

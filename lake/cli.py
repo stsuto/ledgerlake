@@ -35,7 +35,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     dev_commands = dev.add_subparsers(dest="dev_command", required=True)
     dev_commands.add_parser("lint", help="run ruff and mypy")
     test = dev_commands.add_parser("test", help="run every test layer")
-    test.add_argument("--fast", action="store_true", help="leave out the two compose-backed layers")
+    test.add_argument("--fast", action="store_true", help="leave out every test that needs the stack")
     test.add_argument("pytest_args", nargs="*", help="passed on to pytest, after `--`")
 
     dev_commands.add_parser("up", help="start the stack and set it up; can be run again")
@@ -97,6 +97,8 @@ def run_tests(*, fast: bool, pytest_args: Sequence[str]) -> int:
     command = ["pytest", *pytest_args]
     if fast:
         command += [f"--ignore={layer}" for layer in COMPOSE_BACKED_LAYERS]
+        # Tests elsewhere that use the stack, such as the verifier's: tests/conftest.py marks them.
+        command += ["-m", "not stack"]
     return _run_module(command)
 
 

@@ -48,7 +48,7 @@ jobs:
           enable-cache: true
       - run: uv sync --locked
       # The source tests start Postgres through testcontainers; the runner has Docker.
-      # --fast leaves out the two compose-backed layers, which the third job runs.
+      # --fast leaves out every test that needs the compose stack. The third job runs those.
       - run: uv run ledgerlake dev test --fast
 
   stack:
@@ -69,4 +69,4 @@ jobs:
           key: duckdb-extensions-${{ hashFiles('infra/duckdb/extensions.sha256') }}
       - run: uv sync --locked
       # Starts the compose stack from nothing, and removes it with its volumes at the end.
-      - run: uv run ledgerlake dev test -- tests/integration tests/scenarios
+      - run: uv run ledgerlake dev test -- -m stack

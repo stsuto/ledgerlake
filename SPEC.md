@@ -84,7 +84,7 @@ The code splits into four Python packages in one repo: `source` (the schema and 
 | `uv run ledgerlake dev seed` | Writes traffic to the source |
 | `uv run ledgerlake dev down` | Stops the stack and deletes all its volumes together |
 | `uv run ledgerlake dev demo` | Starts the stack, seeds traffic and plays the MVP scenarios |
-| `uv run ledgerlake dev test` | Runs every test layer. `--fast` leaves out the two compose-backed layers |
+| `uv run ledgerlake dev test` | Runs every test layer. `--fast` leaves out the two compose-backed layers and every other test that needs the stack |
 | `uv run ledgerlake dev lint` | Runs ruff and mypy |
 | `uv run ledgerlake init` | Creates the lake tables |
 | `uv run ledgerlake run` | One applier and audit run |
