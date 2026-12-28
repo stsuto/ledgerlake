@@ -39,7 +39,7 @@ The spec gives the order in which `dev up` sets the stack up. It leaves open whe
 **B, C, B and B.**
 
 - `lake/stack.py` holds the seven steps in one list, in the order of the spec. Steps 6 and 7 each check for the slot. Step 7 reads the slot's name from Debezium's own configuration file, so a wrong name there is caught too.
-- The writer's container has `restart: on-failure:5`. The writer exits on any commit error by design, so something must start it again; a limit keeps a permanent fault visible.
+- The writer's container has `restart: on-failure:5`. The writer exits on any commit error by design, so something must start it again; a limit keeps a permanent fault visible. It also has `init: true`: Python as process 1 would ignore a `docker stop` during its first second, before its signal handler exists (found by the verifier).
 - `lake/settings.py` reads `.env`, and the process environment wins, as in Docker Compose. `COMPOSE_PROJECT_NAME` is one of the settings. The test stack is the same code with another project name, taken from a hash of the folder, and four free ports.
 - DuckDB's extension files are kept in `.data/` in the project and not in the user's home, so that no other project shares or replaces them. The checksums are in `infra/duckdb/extensions.sha256`, for `windows_amd64` and `linux_amd64`. The Windows ones equal those of the spike.
 
@@ -84,7 +84,8 @@ On a GitHub runner (`ubuntu-24.04`) the stack starts and all end-to-end and scen
 ## 4. Consequences
 
 - The writer cannot run without Silo's container, and recreating Silo recreates the writer. It could not work without Silo anyway.
-- A changed `lake/` needs a new image. `dev up` builds it each time; without a change that takes about a second.
+- The writer's image has a tag computed from the files it is built from, and `dev up` builds it only if that tag does not exist. The first version ran `up --build` every time. The verifier found that Docker Desktop gives an unchanged build a new id, so that every `dev up` replaced a healthy writer.
+- `dev down` removes containers and volumes, not images. Each changed version of `lake/` or `source/` leaves an image behind; `docker image rm` is the way to clean them up.
 - Two clones of this repository can run their tests at the same time. Two `dev up` stacks need different ports and project names in their `.env`.
 - A lost slot means `dev down`: the source's rows are gone with it. That is acceptable for generated data only.
 - Harder: a slot that is moved by hand while Debezium is stopped loses changes, and nothing in milestone 2 notices. S1 should block the run from milestone 3a on.

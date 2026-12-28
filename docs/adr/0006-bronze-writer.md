@@ -37,7 +37,7 @@ Every change event must land in `bronze.cdc_events` exactly once, also when the 
 - One batch is one append. Its snapshot has `ledgerlake.offsets`, for example `{"ledger.public.accounts/0": 17, ...}`, with the next offset of every partition, including those that were idle.
 - The table object is loaded once, together with its offsets, and its metadata is never refreshed. A commit says "`main` is still the snapshot I know". If another writer has committed since, the catalog refuses, and `commit.retry.num-retries=0` keeps PyIceberg from trying again on newer metadata.
 - An empty table starts at offset 0, not at "the earliest offset". If the first messages are already gone, that is an error too.
-- A batch ends at 1000 messages or after two seconds. SIGTERM only sets a flag, so the batch in progress is committed first.
+- A batch ends at 1000 messages or after two seconds. SIGTERM only sets a flag, so the batch in progress is committed first. A stop before the handler exists ends the process at once (exit code 143); nothing is in progress then. For that, the container has an init as process 1 (`init: true`), because the kernel drops the signal for a process 1 without a handler.
 - The process ends with a non-zero code on: a commit error, any error the client reports for a partition, a table with rows but without an offset for some partition, a topic that does not exist, and a message without Debezium's shape.
 
 What the Kafka client really does (confluent-kafka 2.16.2, seen in experiments against the stack's broker):
@@ -72,7 +72,7 @@ The tests are in `tests/integration/test_bronze_writer.py`, against the real Kaf
 | `auto.offset.reset` set to `earliest` or `latest`, or error messages skipped | `test_a_stored_offset_that_no_longer_exists_ends_the_writer` |
 | Start at 0 when a table with rows has no offsets | `test_a_table_with_rows_but_no_offsets_ends_the_writer` |
 | Catch commit errors and go on | `test_a_commit_error_ends_the_loop` (unit) |
-| Remove the signal handler | `test_docker_stop_ends_the_container_cleanly`: exit code 137 |
+| Remove the signal handler | `test_docker_stop_ends_the_container_cleanly`: exit code 143 |
 
 The two-writer test needs no timing: both writers read their offsets before either commits. The crash test runs a real process, which ends itself at the crash point.
 

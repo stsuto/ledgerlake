@@ -14,6 +14,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -367,12 +368,17 @@ def container(lake_stack: StackSettings) -> Iterator[StackSettings]:
 
 
 def test_docker_stop_ends_the_container_cleanly(container: StackSettings) -> None:
-    """Without a handler, process 1 of a container ignores SIGTERM, and Docker kills it with exit
-    code 137 when its time is up."""
+    """Exit code 0 means that the writer ended its loop itself. Without its handler the signal would
+    end the process in the middle of whatever it does, with exit code 143."""
+    # Restart it, and look only at the log since then: the log also holds the lines of earlier
+    # processes, and a wait for one of those would be over before this one has started.
+    stack.compose(container, "stop", "bronze-writer")
+    since = datetime.now(UTC).isoformat()
+    stack.compose(container, "start", "bronze-writer")
     deadline = time.monotonic() + TIMEOUT_SECONDS
-    while "starting at" not in stack.compose(container, "logs", "bronze-writer"):
+    while "starting at" not in stack.compose(container, "logs", "--since", since, "bronze-writer"):
         assert time.monotonic() < deadline, stack.compose(container, "logs", "bronze-writer")
     stack.compose(container, "stop", "bronze-writer")
     state = json.loads(stack.compose(container, "ps", "--all", "--format", "json", "bronze-writer"))
     assert state["ExitCode"] == 0
-    assert "bronze writer: stopped" in stack.compose(container, "logs", "bronze-writer")
+    assert "bronze writer: stopped" in stack.compose(container, "logs", "--since", since, "bronze-writer")

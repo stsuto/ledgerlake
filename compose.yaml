@@ -152,6 +152,10 @@ services:
         condition: service_healthy
 
   bronze-writer:
+    # The last part of the tag is a checksum of the files the image is built from, set by
+    # lake/stack.py. An unchanged writer keeps its image, and so its running container. The stack's
+    # name comes first: two checkouts that build the same tag at once would make one build fail.
+    image: ${COMPOSE_PROJECT_NAME}-bronze-writer:0.1.0-${BRONZE_WRITER_TAG-dev}
     build:
       context: .
       dockerfile: infra/bronze-writer/Dockerfile
@@ -167,6 +171,10 @@ services:
     # starts again. Five attempts cover a passing fault; a permanent one, such as a stored
     # offset that no longer exists, must stay visible as a stopped container.
     restart: on-failure:5
+    # A small init as process 1, which passes signals on. The kernel drops a SIGTERM for process 1
+    # as long as it has no handler, and Python needs a second to get that far: a stop in that second
+    # would be lost, and Docker would kill the writer when the grace period ends.
+    init: true
     # Time to finish the batch in progress after SIGTERM. Written out because the default is not
     # the same everywhere: on the owner's machine a container gets one second and not ten.
     stop_grace_period: 10s

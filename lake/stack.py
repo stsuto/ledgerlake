@@ -7,6 +7,7 @@ rows that are in Postgres and never reach the lake, without any error.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import random
 import subprocess
@@ -22,6 +23,8 @@ from source.seeder.traffic import plan_traffic, run_traffic
 
 DEBEZIUM_CONFIG = REPO_ROOT / "infra" / "debezium" / "application.properties"
 DEBEZIUM_TIMEOUT_SECONDS = 180
+# Besides the two packages: what infra/bronze-writer/Dockerfile copies, and the file itself.
+WRITER_IMAGE_FILES = ("pyproject.toml", "uv.lock", ".python-version", "infra/bronze-writer/Dockerfile")
 
 
 def up(settings: StackSettings) -> None:
@@ -79,7 +82,8 @@ def start_capture(settings: StackSettings, debezium_config: Path) -> None:
     row without an error (ADR-0001, "What the verifier added").
     """
     source_setup.require_slot(settings.source, configured_slot(debezium_config))
-    compose(settings, "up", "-d", "--build", "debezium", "bronze-writer")
+    _build_writer_image(settings)
+    compose(settings, "up", "-d", "debezium", "bronze-writer")
     _wait_until_debezium_reads(settings)
 
 
@@ -101,7 +105,7 @@ def compose(settings: StackSettings, *args: str) -> str:
     result = subprocess.run(
         ["docker", "compose", *args],
         cwd=REPO_ROOT,
-        env={**os.environ, **settings.env},
+        env={**os.environ, **settings.env, "BRONZE_WRITER_TAG": writer_tag()},
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -111,6 +115,29 @@ def compose(settings: StackSettings, *args: str) -> str:
     if result.returncode != 0:
         raise RuntimeError(f"docker compose {' '.join(args)} failed:\n{result.stdout}\n{result.stderr}")
     return result.stdout
+
+
+def writer_tag() -> str:
+    """A checksum of every file that goes into the bronze writer's image."""
+    files = [REPO_ROOT / name for name in WRITER_IMAGE_FILES]
+    for package in ("lake", "source"):
+        files += [path for path in (REPO_ROOT / package).rglob("*") if path.is_file()]
+    digest = hashlib.sha256()
+    for path in sorted(path for path in files if "__pycache__" not in path.parts):
+        digest.update(path.relative_to(REPO_ROOT).as_posix().encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
+def _build_writer_image(settings: StackSettings) -> None:
+    """Build only if there is no image with this content yet. Building every time would not be
+    harmless: Docker Desktop can give an unchanged build a new id, and Compose would then replace a
+    writer that is running well."""
+    image = compose(settings, "--profile", "capture", "config", "--images", "bronze-writer")
+    names = [name for name in image.split() if "-bronze-writer:" in name]
+    exists = subprocess.run(["docker", "image", "inspect", *names], capture_output=True, check=False)
+    if exists.returncode != 0:
+        compose(settings, "build", "bronze-writer")
 
 
 def _apply_source_schema(settings: StackSettings) -> None:
