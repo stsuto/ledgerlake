@@ -4,9 +4,10 @@ Readers of silver see nothing of a run until `publish` moves `main`. If anything
 fails, or the process dies, `main` is exactly as it was.
 
 Milestone 2 has no checkpoint, no lock and no recovery (SPEC.md, "Applier and audit gate"). A run
-that dies between two of the three publish commits leaves some tables ahead of the others. The
-next run then applies the same rows again, and check I8 blocks it. Milestone 3a makes such a
-publish finishable.
+that dies between the publish commits and its `complete` record leaves tables ahead of the cursor.
+The next run applies the same rows again: accounts are upserted, which is harmless, but repeated
+entries or lines fail check I8, and every later run is blocked. Milestone 3a makes such a publish
+finishable.
 """
 
 from __future__ import annotations

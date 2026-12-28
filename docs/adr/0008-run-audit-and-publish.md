@@ -38,7 +38,7 @@ Both reads of bronze use one snapshot id, because the bronze writer may commit i
 
 ## 4. Consequences
 
-- **A run that dies between two publish commits needs a person until milestone 3a.** The next run applies the same rows again, and I8 blocks it. Nothing is published twice, but nothing is repaired either.
+- **A run that dies while it publishes can need `dev down` until milestone 3a.** The verifier killed it at each step. After the first commit (accounts) the next run heals it, because accounts are upserted. After the second, readers see entries without their lines, and every later run is blocked by I8. After the third, silver is right, but there is no `complete` record, and every later run is blocked by I8. Nothing is published twice, and nothing repairs it either.
 - **Two runs at once are not refused.** The ancestor check and the catalog stop the later one at the first table that both want to move. If the two runs changed different tables, that can be after a table has moved, and a person has to look. The advisory lock comes in 3a.
 - A run without a checkpoint does not know what it has not seen. It publishes what bronze holds, and if capture has stopped it says "nothing to apply" and exits 0. S1 is the check that will notice.
 - One blocked source transaction blocks every later run, because `resolve` comes in 3b. Until then the way out is `dev down`.
@@ -58,4 +58,4 @@ Both reads of bronze use one snapshot id, because the bronze writer may commit i
 2. **Why is the ancestor check needed if the catalog rejects conflicts?** The catalog only knows that `main` has not moved since the table was loaded. A run that branched from an older `main` and loads the table now would pass that test and still replace newer rows.
 3. **Why does an entry applied twice need its own check?** It is still balanced, and so is the whole ledger. Only the repeated key shows it.
 4. **Why not select events by LSN?** A transaction's position in the stream is its commit, but its rows were written earlier, among the rows of others. An event below the cursor can belong to a transaction above it.
-5. **What if the process dies in the middle of a publish?** Three tables are three commits. In milestone 2 the next run is blocked by I8. Milestone 3a writes a `publishing` record first, so that the next run can finish the job.
+5. **What if the process dies in the middle of a publish?** Three tables are three commits. In milestone 2 the next run is blocked by I8, unless only the accounts had moved. Milestone 3a writes a `publishing` record first, so that the next run can finish the job.
