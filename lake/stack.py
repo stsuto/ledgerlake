@@ -34,7 +34,7 @@ def up(settings: StackSettings) -> None:
         ("4. create the topics", lambda: create_topics(settings.lake.kafka_bootstrap)),
         ("5. ledgerlake init", lambda: lake_setup.init(settings)),
         ("6. insert the platform accounts", lambda: insert_first_rows(settings)),
-        ("7. start Debezium and the bronze writer", lambda: start_capture(settings)),
+        ("7. start Debezium and the bronze writer", lambda: start_capture(settings, DEBEZIUM_CONFIG)),
     ]
     started = time.monotonic()
     for title, step in steps:
@@ -71,7 +71,7 @@ def insert_first_rows(settings: StackSettings) -> None:
     source_setup.insert_platform_accounts(settings.source)
 
 
-def start_capture(settings: StackSettings, debezium_config: Path = DEBEZIUM_CONFIG) -> None:
+def start_capture(settings: StackSettings, debezium_config: Path) -> None:
     """Start Debezium and the bronze writer, but only if Debezium's own slot exists.
 
     The name comes from Debezium's configuration and not from our constant: with a wrong name
