@@ -25,6 +25,7 @@ Differences from the snapshot, and nothing else:
 3. The platform accounts are inserted in a separate step, after the publication and the replication slot exist, so that the change stream holds every row ever written.
 4. A `source_checkpoints` table is added for the source-consistency checks.
 5. The captured tables get `REPLICA IDENTITY FULL`.
+6. Added in milestone 1: the balance check's function has a fixed `search_path` (ADR-0003). The snapshot does not have it.
 
 The cached balance stays on `accounts`, as in the snapshot. Change capture therefore delivers an account update with every journal entry, and the lake checks the cached balance against the lines (checks I7 and S2).
 

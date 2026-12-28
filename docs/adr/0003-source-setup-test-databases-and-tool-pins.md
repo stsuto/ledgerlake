@@ -41,8 +41,9 @@ The spec says the source schema is plain SQL files, that four roles exist, and t
 
 Each setup function skips a step whose result exists. `003` and `004` run in one transaction.
 
-Two differences from `spike/sql/schema.sql`, neither of which changes a table:
+Three differences from `spike/sql/schema.sql`, none of which changes a table:
 
+- `ledger_check_entry_is_balanced()` has `SET search_path = public, pg_temp`. The function names its tables without a schema, and Postgres looks in the session's temporary schema first. Any role may create temporary tables, so a session could put a balanced copy of an entry's lines in a temporary `journal_lines` and commit an unbalanced entry behind it. The verifier found this and showed it as `ledger_app`. The snapshot of `payment-ledger-recon` has the same gap; that project is not followed, and the owner may want to carry the fix over.
 - `ledger_app` gets no grant on sequences. The ids are identity columns, and an insert into one needs no sequence privilege; the tests insert as `ledger_app` without it.
 - The publication is its own file, because the spec makes it its own setup step.
 
@@ -84,6 +85,7 @@ The CLI uses `argparse` from the standard library. The developer commands run ea
 - A role that should not be able to change the journal can: `tests/source/test_schema_rejects.py` runs every change as `ledger_app`, as the owner and as a superuser.
 - A setup step that fails when run twice: `test_every_setup_step_can_run_a_second_time`.
 - A grant that is missing or too wide: `tests/source/test_privileges.py`, including the column count `ledger_run` sees in `information_schema`.
+- A temporary table that shadows a journal table: `tests/verification/test_m1_balance_check_bypass.py`, written by the verifier. It failed for all three roles before the fix.
 - A floating-point type in the schema or `float` in the code: `tests/unit/test_no_float.py`.
 
 ## 6. Interview questions

@@ -2,8 +2,9 @@
 --
 -- The ledger tables: accounts, journal entries, journal lines. An adapted copy of
 -- V3__ledger.sql of payment-ledger-recon at commit e9be5fc; the snapshot is in
--- docs/review/recon-schema/. The differences in this file are the role name (ledger_app) and
--- the platform accounts, which are inserted by 006_platform_accounts.sql in a later step.
+-- docs/review/recon-schema/. The differences in this file are the role name (ledger_app), the
+-- platform accounts, which are inserted by 006_platform_accounts.sql in a later step, and the
+-- fixed search_path of the balance check.
 -- ADR-0002 lists every difference and the reason.
 --
 -- There is no service in front of this database. The seeder follows the write protocol of
@@ -143,7 +144,13 @@ CREATE TRIGGER journal_lines_no_truncate
 -- added to an entry by any later transaction), and each time it looks at the whole entry.
 
 CREATE FUNCTION ledger_check_entry_is_balanced() RETURNS trigger
-    LANGUAGE plpgsql AS
+    LANGUAGE plpgsql
+    -- The function names its tables without a schema. Without a fixed search_path Postgres
+    -- would look in the session's temporary schema first, and any role may create temporary
+    -- tables: a session could then put a balanced copy in a temporary journal_lines and
+    -- commit an unbalanced entry behind it. With pg_temp named last, the real tables win.
+    -- Not in the snapshot of payment-ledger-recon; added here (ADR-0003).
+    SET search_path = public, pg_temp AS
 $$
 DECLARE
     checked_entry_id uuid;

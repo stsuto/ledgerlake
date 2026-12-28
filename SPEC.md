@@ -151,7 +151,7 @@ Roles:
 
 `ledger_run` needs `SELECT` on every captured table for a second reason: `information_schema.columns` shows only columns the current role has a privilege on, so a missing grant would look like a missing column to the schema check.
 
-The schema is an adapted copy of `V3__ledger.sql` from `payment-ledger-recon` at commit `e9be5fc`; the snapshot is in `docs/review/recon-schema/`. The differences are the role names, the `ledger_run` role, the separate step for the platform accounts, the `source_checkpoints` table and `REPLICA IDENTITY FULL` on the captured tables. Ledgerlake does not follow later changes to that project.
+The schema is an adapted copy of `V3__ledger.sql` from `payment-ledger-recon` at commit `e9be5fc`; the snapshot is in `docs/review/recon-schema/`. The differences are the role names, the `ledger_run` role, the separate step for the platform accounts, the `source_checkpoints` table, `REPLICA IDENTITY FULL` on the captured tables, and a fixed `search_path` on the balance check's function. Without the last one, a session could hide an unbalanced entry from the check behind a temporary table of the same name (found by the verifier in milestone 1). Ledgerlake does not follow later changes to that project.
 
 ## Seeder
 
