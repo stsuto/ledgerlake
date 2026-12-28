@@ -1,0 +1,54 @@
+# Runs on every push to any branch and on every pull request.
+#
+# Two jobs in milestone 1. The third job of SPEC.md, "Testing and CI" (end-to-end and scenario
+# tests on the compose stack) arrives with the stack in milestone 2.
+#
+# Every version is pinned: the runner image, each action by commit, and uv. The Python
+# version comes from .python-version and the packages from uv.lock.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+# A newer push to the same branch replaces the run that is still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.13.1"
+
+jobs:
+  lint:
+    name: lint and types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      # --locked fails if uv.lock does not match pyproject.toml, instead of resolving anew.
+      - run: uv sync --locked
+      - run: uv run ledgerlake dev lint
+
+  test:
+    name: unit, property and source tests
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --locked
+      # The source tests start Postgres through testcontainers; the runner has Docker.
+      # --fast leaves out the two compose-backed layers, which the third job will run.
+      - run: uv run ledgerlake dev test --fast
