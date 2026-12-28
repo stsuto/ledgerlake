@@ -1,8 +1,8 @@
 # Ledger-to-lakehouse: project spec
 
-Spec version 0.5 · 2026-12-28 · this file is the source of truth for the repo
+Spec version 0.6 · 2026-12-28 · this file is the source of truth for the repo
 
-Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold.
+Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, a fifth Debezium setting, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. No acceptance criterion changed.
 
 ## Summary and goals
 
@@ -95,7 +95,7 @@ The code splits into four Python packages in one repo: `source` (the schema and 
 
 1. Start Postgres, Kafka, Silo and Lakekeeper. A one-shot container first gives Kafka’s data volume to the broker’s user: the image runs as a non-root user and has no data directory, so the volume would otherwise belong to root.
 2. Create the roles, then apply the source schema as `ledger_owner`.
-3. Create the publication and the logical replication slot.
+3. Create the publication and the logical replication slot. If the slot is missing but the source already has rows, stop: the slot was lost, and a new one would skip every change that Debezium had not read. The way out is `dev down`.
 4. Create the five topics, one per captured table and one for transaction markers, with one partition each. Automatic topic creation is switched off.
 5. Run `ledgerlake init`.
 6. Insert the platform accounts. This step refuses to run if the slot does not exist.
@@ -106,6 +106,8 @@ The slot exists before the first row is written, so the change stream holds ever
 `dev down` always deletes every volume. If Kafka’s volume were reset and bronze’s were not, the offsets stored in bronze would point at different events.
 
 Nothing runs on a schedule. The bronze writer runs continuously; a run starts only when the demo or a person calls it.
+
+The bronze writer is a container built from this repository. It shares the network namespace of the Silo container, because the S3 client inside PyArrow resolves every `*.localhost` name to loopback without asking DNS (ADR-0005). Docker starts it again after a failure, at most five times in a row, so a permanent fault stays visible as a stopped container.
 
 Host ports are settings in `.env`, with defaults in `.env.example`. Three rules apply to them:
 
@@ -213,7 +215,7 @@ Change capture:
 - The captured tables have `REPLICA IDENTITY FULL`, so the `before` image of an update is complete. `tombstones.on.delete` is off.
 - One journal entry is one source transaction in the stream: one insert on `journal_entries`, its inserts on `journal_lines`, and one update on `accounts` for each account it touches.
 
-Four Debezium settings are set explicitly, because their defaults are wrong for this design (F25):
+Five Debezium settings are set explicitly, because their defaults are wrong for this design (F25; the last one from ADR-0005):
 
 | Setting | Value | Why |
 | --- | --- | --- |
@@ -221,6 +223,7 @@ Four Debezium settings are set explicitly, because their defaults are wrong for 
 | `slot.name` | The slot created in setup | The default name would make Debezium create a second slot at the current position |
 | `publication.autocreate.mode` | `disabled` | A wrong publication name stops the connector instead of creating a publication for all tables |
 | `skipped.operations` | `none` | By default truncates are dropped, and a truncate would then never reach bronze |
+| `offset.mismatch.strategy` | `trust_offset` | By default Debezium streams on when the slot is ahead of its stored offset, and the changes in between are lost without an error. With this value it stops |
 
 Bronze table `bronze.cdc_events` has one fixed envelope schema for every source table:
 
@@ -273,7 +276,9 @@ One run of `ledgerlake run`:
 8. **Audit.** Run C4 and I7 against the run’s events, and every other invariant and source-consistency check against the branch snapshots, with DuckDB.
 9. **Publish or block.** On a pass, publish as described below. On a fail, keep the branches for inspection, write an incident report, append a run record in state `blocked`, and exit non-zero.
 
-Until milestone 3a a run has no checkpoint: it applies the longest unbroken sequence of complete transactions that bronze holds.
+Until milestone 3a a run has no checkpoint: it applies the longest unbroken sequence of complete transactions that bronze holds. It takes no lock and writes only the run states `complete` and `blocked`; `publishing` and the recovery that reads it come together in milestone 3a.
+
+Until the C checks exist (milestone 3b), a run blocks when it meets a change it cannot apply: a delete or a truncate, an update of a journal table, or a snapshot-read event. It never skips one silently.
 
 Silver tables are `silver.accounts`, `silver.journal_entries` and `silver.journal_lines`.
 
@@ -415,7 +420,7 @@ ledgerlake/
   lake/applier/         assembly, contracts, branch writes, publish
   lake/audit/           checks as SQL files, gate, incident report
   lake/cli.py           the ledgerlake command
-  infra/                Debezium, Kafka, Lakekeeper and Silo config; DuckDB extension checksums
+  infra/                Debezium config, the bronze writer's image, DuckDB extension checksums
   reports/incidents/    written by blocked runs; not committed
   spike/                the milestone 0 spike; deleted in milestone 2
   tests/integration/    compose-backed end-to-end tests
@@ -546,7 +551,7 @@ What the spike did not cover is listed in ADR-0001, section 4. The main item is 
 
 Two findings changed this spec beyond the answers:
 
-- Debezium creates a missing slot by itself, without an error. `dev up` step 7 guards against it. A slot that is lost while the pipeline runs is not guarded in milestone 2; from milestone 3a, S1 should block the run, because the lines written in the gap are in the checkpoint’s count and not in silver. Milestone 2 also reads up on Debezium’s offset mismatch strategy, which its log names as the setting that decides whether a recreated slot is detected.
+- Debezium creates a missing slot by itself, without an error. `dev up` step 7 guards against it. A slot that is lost while the pipeline runs is not guarded in milestone 2; from milestone 3a, S1 should block the run, because the lines written in the gap are in the checkpoint’s count and not in silver. Milestone 2 tried Debezium’s offset mismatch strategy, which its log names; the result is a fifth setting under "CDC and bronze layer", and the runs are in ADR-0005.
 - A transaction can have more than one BEGIN marker after Debezium loses its offsets. Nothing counts BEGIN markers: completeness uses the END marker only.
 
 ## Out of scope for the MVP
