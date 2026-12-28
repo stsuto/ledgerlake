@@ -451,6 +451,8 @@ def test_a_second_run_is_refused_while_the_first_is_active(
     before = main_snapshots(catalog, names)
 
     def audit_while_a_second_run_starts(*args: Any) -> Any:
+        # Once only: if the second run were let in, it must not start a third.
+        monkeypatch.setattr(run_module, "audit", audit)
         with pytest.raises(AnotherRunIsActive):
             run_once(recorded)
         # It did nothing at all: no checkpoint, no record, and the first run's branches are there.
