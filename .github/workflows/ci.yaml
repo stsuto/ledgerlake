@@ -1,7 +1,6 @@
 # Runs on every push to any branch and on every pull request.
 #
-# Two jobs in milestone 1. The third job of SPEC.md, "Testing and CI" (end-to-end and scenario
-# tests on the compose stack) arrives with the stack in milestone 2.
+# The three jobs of SPEC.md, "Testing and CI".
 #
 # Every version is pinned: the runner image, each action by commit, and uv. The Python
 # version comes from .python-version and the packages from uv.lock.
@@ -49,5 +48,25 @@ jobs:
           enable-cache: true
       - run: uv sync --locked
       # The source tests start Postgres through testcontainers; the runner has Docker.
-      # --fast leaves out the two compose-backed layers, which the third job will run.
+      # --fast leaves out the two compose-backed layers, which the third job runs.
       - run: uv run ledgerlake dev test --fast
+
+  stack:
+    name: end-to-end and scenario tests
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      # DuckDB's extension files. A cached file is checked against its checksum like a new one.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .data/duckdb_extensions
+          key: duckdb-extensions-${{ hashFiles('infra/duckdb/extensions.sha256') }}
+      - run: uv sync --locked
+      # Starts the compose stack from nothing, and removes it with its volumes at the end.
+      - run: uv run ledgerlake dev test -- tests/integration tests/scenarios
