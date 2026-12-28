@@ -13,9 +13,11 @@ It is a portfolio and learning project. Two consequences:
 
 ## Current state
 
-Milestone 0, the spike, is done and checked in (`docs/checkins/M0.md`, answers in `docs/checkins/M0-answers.md`). `SPEC.md` is at version 0.4, and ADR-0001 holds the pinned versions and what the spike found. The only code is the throwaway spike in `spike/`.
+Milestones 0 and 1 are done and checked in (`docs/checkins/M0.md` and `M1.md`, with the owner's answers in `M0-answers.md` and `M1-answers.md`). `SPEC.md` is at version 0.5. ADR-0001 holds the pinned versions and what the spike found, ADR-0003 the development tools and the schema setup, ADR-0004 the seeder.
 
-The next task is milestone 1, source schema and seeder. It starts when the owner asks for it (see `KICKOFF.md`, "one prompt per milestone"). Until then, write no project code and start no containers.
+What exists: the source schema in `source/schema/`, the seeder and the three faults in `source/seeder/`, the `dev lint` and `dev test` commands in `lake/cli.py`, and CI on GitHub (`stsuto/ledgerlake`, public). `spike/` is still there and is deleted in milestone 2.
+
+The next task is milestone 2, the walking skeleton. It starts when the owner asks for it (see `KICKOFF.md`, "one prompt per milestone"). Until then, write no project code and start no containers other than the ones the tests start.
 
 ## Stack (decided in SPEC.md; do not substitute)
 
@@ -46,7 +48,7 @@ Tests:
 
 - Never delete, disable, skip or weaken a test to get green. A flaky test is a bug: find the cause.
 - Database tests run against real Postgres in testcontainers. No SQLite, no mocked repositories for ledger logic.
-- Never "fix" a race with a sleep or a retry-until-green loop.
+- Never "fix" a race with a sleep or a retry-until-green loop. Waiting for a state that the server reports (a session blocked on a lock, as in `tests/source/concurrency.py`) is allowed, if a timeout fails the test when the state never comes.
 - A claim in the README needs a test that fails without the behavior. "Exactly once" needs the test that kills the writer between the Iceberg commit and the next poll.
 
 Honesty:

@@ -12,7 +12,7 @@ How to start this project with Claude Code from this folder. The agents' rules a
 | `docs/review/known-issues.md` | Issues found after the spec was drafted, with options. The reviewer weighs in on each. |
 | `docs/adr/README.md` | The format for decision records. |
 
-**Status, 2026-12-27:** prompt 1 is done, and so is the first half of the old prompt 2. The spec was reviewed twice and is at version 0.3, the git repository exists and the verifier agent is installed. There is no project code yet. Prompt 2, the spike, is done as well (`docs/checkins/M0.md`), and the spec is at version 0.4. The next prompt to send is the one under "After that: one prompt per milestone", for milestone 1.
+**Status, 2026-12-28:** prompt 1 is done, and so is the first half of the old prompt 2. The spec was reviewed twice and is at version 0.3, the git repository exists and the verifier agent is installed. There is no project code yet. Prompt 2, the spike, is done as well (`docs/checkins/M0.md`), and the spec is at version 0.4. Milestone 1, source schema and seeder, is done too (`docs/checkins/M1.md`, answers in `M1-answers.md`), the spec is at version 0.5, and the repository is public on GitHub as `stsuto/ledgerlake`. The next prompt to send is the one under "After that: one prompt per milestone", for milestone 2.
 
 ## Before you start
 
