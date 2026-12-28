@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from lake.audit import source_schema
 from lake.audit.gate import CHECKS, CHECKS_DIR, CheckResult, run_checks
 from lake.tables import SILVER_ACCOUNTS, SILVER_ENTRIES, SILVER_LINES, arrow_table
 from tests.fixtures.recording import NOW
@@ -75,7 +76,9 @@ def check(accounts: Rows, entries: Rows, lines: Rows) -> dict[str, CheckResult]:
 
 def test_every_check_has_a_file_and_every_file_is_a_check() -> None:
     # A SQL file that nobody runs would look like a check and guard nothing.
-    assert sorted(path.stem for path in CHECKS_DIR.glob("*.sql")) == sorted(CHECKS)
+    # The gate runs CHECKS; the checkpoint runs C5, in Postgres.
+    files = sorted(path.stem for path in CHECKS_DIR.glob("*.sql"))
+    assert files == sorted([*CHECKS, source_schema.CHECK])
 
 
 @pytest.mark.parametrize("empty", [False, True])
