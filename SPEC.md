@@ -1,8 +1,8 @@
 # Ledger-to-lakehouse: project spec
 
-Spec version 0.4 · 2026-12-27 · this file is the source of truth for the repo
+Spec version 0.5 · 2026-12-28 · this file is the source of truth for the repo
 
-Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`.
+Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold.
 
 ## Summary and goals
 
@@ -132,7 +132,7 @@ Money rules:
 - Account codes are `PROCESSOR_RECEIVABLE`, `BANK_CASH`, `FEE_REVENUE` and `SUSPENSE` for the platform’s own accounts, one per currency, and `MERCHANT_PAYABLE`, one per merchant and currency. Only a merchant account may not go negative.
 - An account’s available balance is `balance_minor - held_minor`. `held_minor` is part of the contract, but the seeder places no holds, so it stays zero in the MVP.
 
-The database enforces these rules for every writer, including SQL that bypasses the seeder:
+The database enforces these rules for every role that cannot change the schema, including SQL that bypasses the seeder. That covers `ledger_app`, `ledger_run` and `ledger_cdc`. The owner of the tables and a superuser can defeat any trigger, for example by replacing its function or by adding a child table of `journal_lines`, so for them the rules are a guard against mistakes and not a barrier. The fault sessions use exactly that, openly, with `session_replication_role = replica`.
 
 - **Balanced entries.** Deferred constraint triggers on entries and lines reject a commit unless the entry has at least two lines, equal debits and credits, and one currency.
 - **Append-only journal.** Triggers reject `UPDATE`, `DELETE` and `TRUNCATE` on the journal tables for every role, and the seeder’s role has no such grant.

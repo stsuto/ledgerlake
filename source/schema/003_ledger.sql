@@ -9,7 +9,8 @@
 --
 -- There is no service in front of this database. The seeder follows the write protocol of
 -- SPEC.md, "Seeder", but everything in this file that rejects something must hold for any
--- SQL, including SQL that bypasses the seeder:
+-- SQL of a role that cannot change the schema, including SQL that bypasses the seeder. The
+-- owner and a superuser can defeat any trigger; for them the rules guard against mistakes.
 --
 --   L1  balanced entries          deferred constraint triggers, checked at COMMIT
 --   L2  append-only journal       triggers on UPDATE, DELETE, TRUNCATE (for every role, owner
