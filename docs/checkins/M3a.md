@@ -2,13 +2,13 @@
 
 Commit: `9565261`. Date: 2026-12-28. Verifier: signed off at `d5e32d1`, on its second pass. The commit after that (`9565261`) adds only its own tests.
 
-A run now compares silver with Postgres at one exact point, and a run that dies while it publishes is finished by the next one. Only one run can be active. There are 459 tests, and all pass on this machine. **Nothing has been pushed, so CI has not run on any of this.**
+A run now compares silver with Postgres at one exact point, and a run that dies while it publishes is finished by the next one. Only one run can be active. There are 459 tests, and all pass on this machine and on Linux in CI ([run 52350743246](https://github.com/stsuto/ledgerlake/actions/runs/52350743246), at `3cddc4d`).
 
 ## 1. Not done, shortcuts and known gaps
 
 What can still go wrong:
 
-- **Nothing of 3a has run on Linux.** I did not push, because you had not asked for it. Question 1 in section 8.
+- **The commits of 3a have one CI run between them.** They were pushed together, after the check-in, and GitHub runs once per push. The commits in between were checked only locally.
 - **One blocked source transaction still blocks every later run.** `resolve` is milestone 3b. This now includes S1 and S2: if change capture loses a change, every run is blocked until `dev down`. That is better than before, when such a loss was silent.
 - **A run holds up the source while it waits for an open writer.** New writers queue behind it. The wait for each of the three table locks ends after `--checkpoint-timeout`, 120 seconds by default, so one open session costs two minutes and the worst case is six. Question 2.
 - **Two runs can still overlap for a moment.** A run that loses its connection has lost its lock without being told. It asks twice: after the long wait, and before it publishes. If the lock goes while it writes its branches, one of the two runs can end with "another process committed to the lake at the same moment". Nothing wrong is published, and running again works.
@@ -51,7 +51,7 @@ First pass, at `c66fff8`: signed off, with all five criteria met. It repeated th
 | It suspected that no run would find its checkpoint after 2^32 transactions, and could not check it | It was right. Fixed in `d5e32d1`, with a test on a Postgres past that point |
 | A dropped connection ended in a traceback | Fixed in `d5e32d1`: a message and exit code 1 |
 | My crash tests could not be repeated on one stack, because their seeds were fixed | Fixed in `d5e32d1` |
-| Linux and CI could not be checked | Open: question 1 |
+| Linux and CI could not be checked | Closed after the check-in: all three CI jobs passed at `3cddc4d` |
 
 Second pass, at `d5e32d1`, on the fixes only: signed off. The run that holds the lock published in 10 of 10 rounds. It took each fix out again and saw a test fail, except for the limit on the lock wait: without it, my test hangs instead of failing. It wrote one that fails. It also found the two low points about `--checkpoint-timeout` in section 1: the value that is too large, and the three waits that add up.
 
@@ -117,6 +117,6 @@ The run finishes the dead run's publish and then says `published, 1 source trans
 
 ## 8. Questions for you
 
-1. **May I push `main`, so that CI runs on Linux?** Suggested answer: yes. If CI finds something, I fix it before 3b.
+1. **May I push `main`, so that CI runs on Linux?** Answered on 2026-12-28: yes. Pushed, and CI is green.
 2. **Is 120 seconds right as the longest time that a run may hold up new writers?** Suggested answer: yes for this project, because the seeder's transactions take milliseconds. A real ledger would want a few seconds, and a separate option for it.
 3. **May I update "Current state" in CLAUDE.md and the status in KICKOFF.md when you accept this check-in?** Suggested answer: yes, as before.
