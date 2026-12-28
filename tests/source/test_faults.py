@@ -1,0 +1,189 @@
+"""Milestone 1: "the three MVP faults in Postgres exist".
+
+Each fault commits in Postgres and leaves exactly the damage it is named for, on fault
+merchants' accounts only.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+
+import psycopg
+import pytest
+
+from source.connection import APP, SourceSettings, connect
+from source.seeder import faults
+from source.seeder.entries import PlatformAccounts
+from source.seeder.posting import Outcome, load_platform_accounts, post_reversal, read_entry
+from tests import ledger_checks
+from tests.source.sql_helpers import insert_entry
+from tests.support import SUPERUSER
+
+
+@pytest.fixture
+def app(source: SourceSettings) -> Iterator[psycopg.Connection]:
+    with connect(source, APP) as conn:
+        yield conn
+
+
+@pytest.fixture
+def superuser(source: SourceSettings) -> Iterator[psycopg.Connection]:
+    with connect(source, SUPERUSER) as conn:
+        yield conn
+
+
+@pytest.fixture
+def eur(app: psycopg.Connection) -> PlatformAccounts:
+    return load_platform_accounts(app)["EUR"]
+
+
+def balance_and_version(conn: psycopg.Connection, account_id: int) -> tuple[int, int]:
+    row = conn.execute("SELECT balance_minor, version FROM accounts WHERE id = %s", (account_id,)).fetchone()
+    assert row is not None
+    conn.commit()
+    return int(row[0]), int(row[1])
+
+
+def platform_mismatches(conn: psycopg.Connection) -> list[tuple[object, ...]]:
+    """Platform accounts whose cached balance differs from their lines."""
+    platform_ids = {row[0] for row in conn.execute("SELECT id FROM accounts WHERE merchant_id IS NULL")}
+    return [
+        row
+        for row in ledger_checks.rows(conn, ledger_checks.CACHED_BALANCE_MISMATCHES)
+        if row[0] in platform_ids
+    ]
+
+
+def test_a_fault_merchant_is_a_new_funded_merchant_account(
+    app: psycopg.Connection, eur: PlatformAccounts
+) -> None:
+    account_id = faults.open_fault_merchant(app, eur, 10_000)
+    row = app.execute(
+        "SELECT code, currency, balance_minor, version FROM accounts WHERE id = %s", (account_id,)
+    ).fetchone()
+    assert row == ("MERCHANT_PAYABLE", "EUR", 9_710, 1)
+    # Funding is an ordinary capture: the ledger is still sound.
+    ledger_checks.assert_ledger_is_sound(app)
+
+
+def test_unbalanced_entry(
+    app: psycopg.Connection, superuser: psycopg.Connection, eur: PlatformAccounts
+) -> None:
+    debit_account = faults.open_fault_merchant(app, eur, 10_000)
+    credit_account = faults.open_fault_merchant(app, eur, 10_000)
+
+    entry_id = faults.inject_unbalanced_entry(superuser, "EUR", debit_account, credit_account, 100, 90)
+
+    # The entry is in the journal and is the only unbalanced one.
+    assert ledger_checks.rows(app, ledger_checks.UNBALANCED_ENTRIES) == [(str(entry_id),)]
+    entry = read_entry(app, entry_id)
+    assert entry is not None
+    assert [(line.side, line.amount_minor) for line in entry.lines] == [("DEBIT", 100), ("CREDIT", 90)]
+    assert entry.business_key == f"fault:unbalanced:{entry_id}"
+    # The counters match the lines, so only the entry is wrong (I1 and I6 fail, I7 and S2 pass).
+    assert balance_and_version(app, debit_account) == (9_610, 2)
+    assert balance_and_version(app, credit_account) == (9_800, 2)
+    assert ledger_checks.rows(app, ledger_checks.CACHED_BALANCE_MISMATCHES) == []
+    assert ledger_checks.rows(app, ledger_checks.VERSION_MISMATCHES) == []
+    assert ledger_checks.rows(app, ledger_checks.ACCOUNTS_BELOW_ZERO) == []
+
+
+def test_line_on_a_missing_account(
+    app: psycopg.Connection, superuser: psycopg.Connection, eur: PlatformAccounts
+) -> None:
+    merchant = faults.open_fault_merchant(app, eur, 10_000)
+
+    entry_id = faults.inject_line_on_missing_account(superuser, "EUR", merchant, 50)
+
+    lines = app.execute(
+        "SELECT l.account_id, l.side, l.amount_minor, a.id IS NULL FROM journal_lines l "
+        "LEFT JOIN accounts a ON a.id = l.account_id WHERE l.entry_id = %s ORDER BY l.line_no",
+        (entry_id,),
+    ).fetchall()
+    # Balanced, with one line on an account that is not there.
+    assert lines == [(-1, "DEBIT", 50, True), (merchant, "CREDIT", 50, False)]
+    # The existing account's counter was updated.
+    assert balance_and_version(app, merchant) == (9_760, 2)
+    assert ledger_checks.rows(app, ledger_checks.CACHED_BALANCE_MISMATCHES) == []
+
+
+def test_missing_counter_updates(app: psycopg.Connection, eur: PlatformAccounts) -> None:
+    debit_account = faults.open_fault_merchant(app, eur, 10_000)
+    credit_account = faults.open_fault_merchant(app, eur, 10_000)
+
+    # Written by ledger_app in an ordinary session: the database accepts it.
+    entry_id = faults.inject_missing_counter_updates(app, "EUR", debit_account, credit_account, 300)
+
+    # The entry is balanced ...
+    assert read_entry(app, entry_id) is not None
+    assert ledger_checks.rows(app, ledger_checks.UNBALANCED_ENTRIES) == []
+    # ... and the two cached balances no longer equal the lines.
+    assert balance_and_version(app, debit_account) == (9_710, 1)
+    assert balance_and_version(app, credit_account) == (9_710, 1)
+    assert ledger_checks.rows(app, ledger_checks.CACHED_BALANCE_MISMATCHES) == [
+        (debit_account, 9_710, 9_410),
+        (credit_account, 9_710, 10_010),
+    ]
+
+
+def test_no_fault_touches_a_platform_account(
+    app: psycopg.Connection, superuser: psycopg.Connection, eur: PlatformAccounts
+) -> None:
+    first = faults.open_fault_merchant(app, eur, 10_000)
+    second = faults.open_fault_merchant(app, eur, 10_000)
+    ids = [
+        faults.inject_unbalanced_entry(superuser, "EUR", first, second, 100, 90),
+        faults.inject_line_on_missing_account(superuser, "EUR", first, 50),
+        faults.inject_missing_counter_updates(app, "EUR", first, second, 300),
+    ]
+    on_platform = app.execute(
+        "SELECT count(*) FROM journal_lines l JOIN accounts a ON a.id = l.account_id "
+        "WHERE l.entry_id = ANY(%s) AND a.merchant_id IS NULL",
+        (ids,),
+    ).fetchone()
+    assert on_platform == (0,)
+    assert platform_mismatches(app) == []
+
+
+def test_the_triggers_are_back_on_after_a_fault(
+    app: psycopg.Connection, superuser: psycopg.Connection, eur: PlatformAccounts
+) -> None:
+    # The replica setting is LOCAL to the fault's transaction. The same connection must not be
+    # able to write a second unbalanced entry by accident.
+    merchant = faults.open_fault_merchant(app, eur, 10_000)
+    faults.inject_line_on_missing_account(superuser, "EUR", merchant, 50)
+
+    assert superuser.execute("SHOW session_replication_role").fetchone() == ("origin",)
+    insert_entry(superuser, [(eur.bank_cash, "DEBIT", 100), (eur.processor_receivable, "CREDIT", 90)])
+    with pytest.raises(psycopg.errors.CheckViolation, match="is not balanced"):
+        superuser.commit()
+
+
+def test_a_fault_needs_a_superuser(app: psycopg.Connection, eur: PlatformAccounts) -> None:
+    merchant = faults.open_fault_merchant(app, eur, 10_000)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        faults.inject_line_on_missing_account(app, "EUR", merchant, 50)
+    assert balance_and_version(app, merchant) == (9_710, 1)
+
+
+def test_check_constraints_still_hold_in_a_fault_session(
+    app: psycopg.Connection, superuser: psycopg.Connection, eur: PlatformAccounts
+) -> None:
+    # `replica` switches off triggers and foreign keys, not CHECK: a fault cannot overdraw.
+    debit_account = faults.open_fault_merchant(app, eur, 10_000)
+    credit_account = faults.open_fault_merchant(app, eur, 10_000)
+    with pytest.raises(psycopg.errors.CheckViolation, match="accounts_available_not_negative"):
+        faults.inject_unbalanced_entry(superuser, "EUR", debit_account, credit_account, 9_711, 1)
+    assert ledger_checks.rows(app, ledger_checks.UNBALANCED_ENTRIES) == []
+
+
+def test_the_seeder_never_reverses_an_injected_entry(
+    app: psycopg.Connection, superuser: psycopg.Connection, eur: PlatformAccounts
+) -> None:
+    first = faults.open_fault_merchant(app, eur, 10_000)
+    second = faults.open_fault_merchant(app, eur, 10_000)
+    entry_id = faults.inject_unbalanced_entry(superuser, "EUR", first, second, 100, 90)
+    with pytest.raises(ValueError, match="injected as a fault"):
+        post_reversal(app, uuid.uuid4(), entry_id)
+    assert post_reversal(app, uuid.uuid4(), uuid.uuid4()) is Outcome.TARGET_MISSING
