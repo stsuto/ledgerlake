@@ -1,8 +1,8 @@
 # Ledger-to-lakehouse: project spec
 
-Spec version 0.7 · 2026-12-28 · this file is the source of truth for the repo
+Spec version 0.8 · 2026-12-28 · this file is the source of truth for the repo
 
-Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. Version 0.7 adds the command `ledgerlake query`, from `docs/checkins/M2-answers.md`. No acceptance criterion changed in either.
+Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. Version 0.7 adds the command `ledgerlake query`, from `docs/checkins/M2-answers.md`. Version 0.8 fills gaps that milestone 3a found: which unfinished publish a run recovers, how a publish is closed exactly once, where C5 runs and what it covers, and that every run applies at least its own checkpoint. No acceptance criterion changed in any of the three.
 
 ## Summary and goals
 
@@ -261,14 +261,14 @@ Topics keep events for ever (`retention.ms=-1`); `dev down` is what removes them
 
 Silver tables change only when a run writes to an isolated branch, passes every check, and moves `main` forward to it. A failed run leaves `main` exactly as it was.
 
-Only one run is active at a time. A run holds a Postgres advisory lock in the source database, on one connection, for its whole length. The lock is released if the process dies or the connection drops, which is why the run checks it again before publishing.
+Only one run is active at a time. A run holds a Postgres advisory lock in the source database, on one connection, for its whole length. The lock is released if the process dies or the connection drops, which is why the run checks it again before publishing. A run that cannot get the lock refuses at once: it exits non-zero, writes no run record and changes nothing.
 
 `ledgerlake init` creates the lake tables and commits one empty snapshot to `main` of each silver table, because a branch needs a snapshot to start from. It also installs and verifies the DuckDB extensions. It sets `commit.retry.num-retries = 0` on the silver tables too, so no write to a branch is silently moved onto newer metadata.
 
 One run of `ledgerlake run`:
 
-1. **Recover.** If the newest run record is in state `publishing`, finish that publish first, skipping each table whose `main` is already the target. Then drop every `audit_*` branch.
-2. **Checkpoint.** Write a checkpoint in the source, which includes the source schema check C5 (see "Checkpoints"). Then wait until its source transaction and every earlier one are complete in bronze. If that does not happen within the configured time, the run fails and `main` is untouched.
+1. **Recover.** If the newest `publishing` record has no later record of the same run, finish that publish first, skipping each table whose `main` is already the target. Then drop every `audit_*` branch. The rule looks at that run’s own records and not at the newest record of all, because a run that lost its lock can append `blocked` after another run’s `publishing`.
+2. **Checkpoint.** Write a checkpoint in the source, which includes the source schema check C5 (see "Checkpoints"). Then wait until its source transaction and every earlier one are complete in bronze. If that does not happen within the configured time (`ledgerlake run --checkpoint-timeout`, 120 seconds by default), the run fails: it exits non-zero without a run record, and `main` is untouched.
 3. **Read.** The run’s cursor is a single number: the `lsn` of the END marker of the last applied source transaction, taken from the latest `complete` run record. Take the END markers with a higher `lsn`, in that order, up to and including the checkpoint’s.
 4. **Assemble.** A source transaction is complete when bronze holds as many distinct (table, primary key, LSN) events for its transaction id as its END marker counts. Apply the longest unbroken sequence of complete transactions from the cursor and stop at the first incomplete one. Source transactions are therefore applied whole and in commit order, and a marker that arrives twice is skipped because its `lsn` is not above the cursor.
 5. **Deduplicate.** Drop repeated events by source table, primary key and LSN. For `accounts`, keep only the newest image per primary key, because an upsert rejects two rows with one key. Checks on individual changes read the full event list.
@@ -277,7 +277,7 @@ One run of `ledgerlake run`:
 8. **Audit.** Run C4 and I7 against the run’s events, and every other invariant and source-consistency check against the branch snapshots, with DuckDB.
 9. **Publish or block.** On a pass, publish as described below. On a fail, keep the branches for inspection, write an incident report, append a run record in state `blocked`, and exit non-zero.
 
-Until milestone 3a a run has no checkpoint: it applies the longest unbroken sequence of complete transactions that bronze holds. It takes no lock and writes only the run states `complete` and `blocked`; `publishing` and the recovery that reads it come together in milestone 3a.
+A run always has something to apply, if only its own checkpoint. When nothing else changed, the three tables keep their snapshots, the checks still compare them with the source, and the cursor moves past the checkpoint. That comparison is how a run notices that changes were lost on the way.
 
 Until the C checks exist (milestone 3b), a run blocks when it meets a change it cannot apply: a delete or a truncate, an update of a journal table, or a snapshot-read event. It never skips one silently.
 
@@ -290,7 +290,7 @@ Iceberg branches are per table, so publishing three tables is three commits, not
 1. Check that the advisory lock is still held on the run’s own connection, and that `main` of each of the three tables is an ancestor of its target snapshot. If either fails, append a run record in state `blocked` with the reason, and stop.
 2. Append a run record in state `publishing`, with the cursor and the three target snapshot ids.
 3. For each table, in a fixed order: load the table once; stop unless `main`’s snapshot is an ancestor of the target; set `main` to the target in one commit made from that same loaded metadata. The catalog rejects the commit if `main` moved after the load.
-4. Append a run record in state `complete`.
+4. Append a run record in state `complete`: a copy of the `publishing` record, and only if no later record of that run exists. A run that lost its lock in the middle of step 3 may find that another run has already finished its publish. A second `complete` record would then move the cursor back.
 
 If the catalog rejects the first table, nothing has moved: append `blocked` and stop. If it rejects a later table, stop and leave the `publishing` record. Some tables have moved, later runs will stop at the same place, and a person has to look. This cannot happen while the lock holds, and the MVP has no command for it.
 
@@ -331,13 +331,13 @@ A degraded account stays degraded. Clearing it means rebuilding silver from bron
 Source consistency compares a moving source with a lagging copy, so each run fixes one exact point to compare at. The run does this in one Postgres transaction, as `ledger_run`:
 
 1. `LOCK TABLE journal_entries, journal_lines, accounts IN SHARE MODE`, as the first statement. The order is the order in which every writer touches these tables.
-2. Compare `information_schema.columns` with the contract (C5). A new nullable column passes. Anything else rolls the transaction back and blocks the run before any row is read. The locks keep the schema from changing until the checkpoint is written.
+2. Compare `information_schema.columns` with the contract (C5), for all four captured tables. This is a SQL file like the other checks, but it runs in Postgres. A new nullable column passes. Anything else rolls the transaction back and blocks the run before any row is read. The locks keep the schema from changing until the checkpoint is written.
 3. Read the line count, the debit and credit totals per currency and every account’s `balance_minor`.
 4. Insert them as one row in `source_checkpoints`, and commit.
 
 Writers wait for that moment, so every source transaction is either wholly before or wholly after the checkpoint in commit order.
 
-Debezium captures the checkpoint row like any other change. The run applies source transactions up to and including it and compares silver with the numbers it read in that transaction. There is no watermark and no grace period.
+Debezium captures the checkpoint row like any other change. The run applies source transactions up to and including it and compares silver with the numbers it read in that transaction. There is no watermark and no grace period. The checkpoint’s commit time, which the run record keeps, is the time on its END marker.
 
 A run that dies after writing its checkpoint leaves a row that the next run passes over as one more complete source transaction.
 
@@ -551,7 +551,7 @@ What the spike did not cover is listed in ADR-0001, section 4. The main item is 
 
 Two findings changed this spec beyond the answers:
 
-- Debezium creates a missing slot by itself, without an error. `dev up` step 7 guards against it. A slot that is lost while the pipeline runs is not guarded in milestone 2; from milestone 3a, S1 should block the run, because the lines written in the gap are in the checkpoint’s count and not in silver. Milestone 2 tried Debezium’s offset mismatch strategy, which its log names. Debezium stops by itself when the slot was dropped and made again. When the slot was only moved past the stored offset, it streams on under the default and under `trust_offset`, and logs a warning. The setting is therefore left alone (ADR-0005).
+- Debezium creates a missing slot by itself, without an error. `dev up` step 7 guards against it. A slot that is lost while the pipeline runs is not guarded there. S1 blocks the run, because the lines written in the gap are in the checkpoint’s count and not in silver. Milestone 2 tried Debezium’s offset mismatch strategy, which its log names. Debezium stops by itself when the slot was dropped and made again. When the slot was only moved past the stored offset, it streams on under the default and under `trust_offset`, and logs a warning. The setting is therefore left alone (ADR-0005).
 - A transaction can have more than one BEGIN marker after Debezium loses its offsets. Nothing counts BEGIN markers: completeness uses the END marker only.
 
 ## Out of scope for the MVP
