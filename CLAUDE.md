@@ -13,11 +13,13 @@ It is a portfolio and learning project. Two consequences:
 
 ## Current state
 
-Milestones 0 and 1 are done and checked in (`docs/checkins/M0.md` and `M1.md`, with the owner's answers in `M0-answers.md` and `M1-answers.md`). `SPEC.md` is at version 0.5. ADR-0001 holds the pinned versions and what the spike found, ADR-0003 the development tools and the schema setup, ADR-0004 the seeder.
+Milestones 0, 1 and 2 are done and checked in (`docs/checkins/M0.md`, `M1.md` and `M2.md`, with the owner's answers in the `-answers.md` file next to each). `SPEC.md` is at version 0.7. ADR-0001 holds the pinned versions and what the spike found, ADR-0003 the development tools and the schema setup, ADR-0004 the seeder, ADR-0005 the stack and `dev up`, ADR-0006 the bronze writer, ADR-0007 the assembly of source transactions, ADR-0008 the run.
 
-What exists: the source schema in `source/schema/`, the seeder and the three faults in `source/seeder/`, the `dev lint` and `dev test` commands in `lake/cli.py`, and CI on GitHub (`stsuto/ledgerlake`, public). `spike/` is still there and is deleted in milestone 2.
+What exists: the source schema and the seeder in `source/`; the compose stack with `dev up`, `dev seed` and `dev down` in `lake/stack.py`; `ledgerlake init` in `lake/setup.py`; the bronze writer in `lake/bronze/`; `ledgerlake run` in `lake/applier/`, with checks I1 and I8 in `lake/audit/`; and CI on GitHub (`stsuto/ledgerlake`, public) with three jobs, one of which starts the whole stack. The spike is deleted and is in the history.
 
-The next task is milestone 2, the walking skeleton. It starts when the owner asks for it (see `KICKOFF.md`, "one prompt per milestone"). Until then, write no project code and start no containers other than the ones the tests start.
+Not there yet, and stated in `M2.md`: the checkpoint, the run's lock, the `publishing` state and the recovery (3a); the other checks, quarantine, `resolve` and incident reports (3b).
+
+The next task is milestone 3a, checkpoint and recovery. It starts when the owner asks for it (see `KICKOFF.md`, "one prompt per milestone"). Until then, write no project code and start no containers other than the ones the tests start.
 
 ## Stack (decided in SPEC.md; do not substitute)
 
@@ -42,6 +44,7 @@ Money and data:
 - Journal entries and lines are append-only in the source. Corrections are new reversing entries.
 - Bronze is append-only and is never rewritten. Only the bronze writer appends to it; test faults are injected upstream, in Postgres or Kafka.
 - A silver table's `main` changes only through the publish step of a run that passed the gate. The only other writes to `main` are `ledgerlake init` (one empty snapshot) and `ledgerlake migrate` (an additive schema change); neither changes a published row.
+- These two rules are about the real tables. A test may write directly to the bronze and silver tables of a lake it created for itself (`LakeNames` with a suffix), broken rows included.
 - No card numbers or real personal data anywhere: not in code, tests, fixtures, logs or docs.
 
 Tests:
