@@ -422,7 +422,6 @@ ledgerlake/
   lake/cli.py           the ledgerlake command
   infra/                Debezium config, the bronze writer's image, DuckDB extension checksums
   reports/incidents/    written by blocked runs; not committed
-  spike/                the milestone 0 spike; deleted in milestone 2
   tests/integration/    compose-backed end-to-end tests
   tests/scenarios/      one test per failure scenario
   tests/verification/   tests written by the verifier agent

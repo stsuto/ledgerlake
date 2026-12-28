@@ -2,6 +2,8 @@
 
 Date: 2026-12-27. Status: accepted for milestone 1; the owner reviews it with the M0 check-in.
 
+The folder `spike/` that this record quotes was deleted in milestone 2, when the end-to-end test covered the same ground. It is in the history: `git show 0076675:spike/README.md`.
+
 ## 1. Context
 
 Spec 0.3 chose every component from documentation and source reading. Nothing had been run. It left ten open questions that only the running components could settle, and it requires every version to be pinned.
