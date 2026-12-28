@@ -8,7 +8,8 @@ from typing import Any
 
 import pytest
 
-from lake import cli
+from lake import cli, stack
+from lake.applier import run as cli_run
 
 
 @pytest.fixture
@@ -54,3 +55,24 @@ def test_arguments_after_a_double_dash_go_to_pytest(calls: list[list[str]]) -> N
 
 def test_the_repository_root_is_where_pyproject_is() -> None:
     assert cli.REPO_ROOT.joinpath("pyproject.toml").is_file()
+
+
+@pytest.mark.parametrize(("outcome", "code"), [("PUBLISHED", 0), ("NOTHING_TO_APPLY", 0), ("BLOCKED", 1)])
+def test_a_blocked_run_exits_non_zero(monkeypatch: pytest.MonkeyPatch, outcome: str, code: int) -> None:
+    result = cli_run.RunResult("id", cli_run.Outcome[outcome], 1, "why")
+    monkeypatch.setattr(cli, "load_lake_settings", lambda: None)
+    monkeypatch.setattr(cli, "connect_catalog", lambda _: None)
+    monkeypatch.setattr(cli, "run", lambda *_: result)
+    assert cli.main(["run"]) == code
+
+
+def test_the_stack_commands_reach_the_stack(monkeypatch: pytest.MonkeyPatch) -> None:
+    done: list[tuple[str, Any]] = []
+    monkeypatch.setattr(cli, "load_stack_settings", lambda: "settings")
+    monkeypatch.setattr(stack, "up", lambda settings: done.append(("up", settings)))
+    monkeypatch.setattr(stack, "down", lambda settings: done.append(("down", settings)))
+    monkeypatch.setattr(stack, "seed", lambda settings, **options: done.append(("seed", options)))
+    for args in (["up"], ["down"], ["seed", "--seed", "7", "--operations", "3"]):
+        assert cli.main(["dev", *args]) == 0
+    options = {"seed": 7, "connections": 4, "operations": 3, "merchants": 5}
+    assert done == [("up", "settings"), ("down", "settings"), ("seed", options)]

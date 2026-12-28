@@ -16,8 +16,11 @@ from collections.abc import Sequence
 
 from lake import setup as lake_setup
 from lake import stack
+from lake.applier.run import Outcome, run
+from lake.catalog import connect_catalog
 from lake.settings import REPO_ROOT as REPO_ROOT
-from lake.settings import load_stack_settings
+from lake.settings import load_lake_settings, load_stack_settings
+from lake.tables import LakeNames
 from source.seeder.traffic import DEFAULT_CONNECTIONS
 
 # The two test layers that need the compose stack (SPEC.md, "Testing and CI").
@@ -44,11 +47,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     seed.add_argument("--merchants", type=int, default=5)
 
     commands.add_parser("init", help="create the lake tables, verify the DuckDB extensions")
+    commands.add_parser("run", help="one applier and audit run")
 
     args = parser.parse_args(argv)
     if args.command == "init":
         lake_setup.init(load_stack_settings())
         return 0
+    if args.command == "run":
+        return run_once()
     if args.dev_command == "lint":
         return lint()
     if args.dev_command == "test":
@@ -66,6 +72,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             merchants=args.merchants,
         )
     return 0
+
+
+def run_once() -> int:
+    """One run. The exit code is not zero when the run was blocked."""
+    result = run(connect_catalog(load_lake_settings()), LakeNames())
+    print(f"run {result.run_id}: {result.outcome.value}, {result.transactions} source transactions")
+    if result.reason:
+        print(f"  {result.reason}")
+    return 1 if result.outcome is Outcome.BLOCKED else 0
 
 
 def lint() -> int:
