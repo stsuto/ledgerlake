@@ -387,19 +387,24 @@ def test_a_change_the_run_cannot_apply_blocks_it(
     assert main_snapshots(catalog, names) == before
 
 
+@pytest.mark.parametrize("table", ["silver_accounts", "silver_lines"])
 def test_a_run_that_lost_the_race_records_that_it_was_blocked(
-    catalog: Catalog, names: LakeNames, recorded: RecordedSource, monkeypatch: pytest.MonkeyPatch
+    catalog: Catalog,
+    names: LakeNames,
+    recorded: RecordedSource,
+    monkeypatch: pytest.MonkeyPatch,
+    table: str,
 ) -> None:
     recorded.commit(bronze_rows())
     fill_bronze(catalog, names, bronze_rows())
+    raced: str = getattr(names, table)
+    after_the_race: dict[str, int] = {}
 
     def audit_while_another_run_publishes(*args: Any) -> Any:
         checks = audit(*args)
-        catalog.load_table(names.silver_accounts).append(
-            catalog.load_table(names.silver_accounts)
-            .scan(snapshot_id=args[2][names.silver_accounts])
-            .to_arrow()
-        )
+        rows = catalog.load_table(raced).scan(snapshot_id=args[2][raced]).to_arrow()
+        catalog.load_table(raced).append(rows)
+        after_the_race.update(main_snapshots(catalog, names))
         return checks
 
     monkeypatch.setattr(run_module, "audit", audit_while_another_run_publishes)
@@ -408,7 +413,10 @@ def test_a_run_that_lost_the_race_records_that_it_was_blocked(
     assert result.outcome is Outcome.BLOCKED
     assert result.reason is not None
     assert "not an ancestor" in result.reason
-    assert published(catalog, names.silver_lines) == []
+    # Lines are the last table to be published. The run looked at them before it moved the first,
+    # and before it wrote a `publishing` record that no later run could finish.
+    assert main_snapshots(catalog, names) == after_the_race
+    assert [record["state"] for record in records(catalog, names)] == ["blocked"]
 
 
 def test_a_publish_rejected_half_way_is_not_recorded_as_blocked(
