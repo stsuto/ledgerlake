@@ -47,10 +47,11 @@ class SourceTransaction:
 def assemble(rows: Iterable[Mapping[str, Any]], cursor: int) -> list[SourceTransaction]:
     """The longest unbroken sequence of complete transactions after `cursor`, in commit order.
 
-    `rows` are all rows of `bronze.cdc_events` so far, in any order and with any repetition. One
-    thing about them matters: if an END marker is there, so is every earlier one. The transaction
-    topic has one partition and the bronze writer reads it in order, so this always holds. Nothing
-    here could notice a missing marker, and the cursor would pass its transaction by.
+    `rows` are rows of `bronze.cdc_events`: at least the END markers above the cursor and every
+    event of their transactions, in any order and with any repetition. One thing about them
+    matters: if an END marker is there, so is every earlier one. The transaction topic has one
+    partition and the bronze writer reads it in order, so this always holds. Nothing here could
+    notice a missing marker, and the cursor would pass its transaction by.
     """
     end_markers: dict[int, Mapping[str, Any]] = {}  # by LSN, so a marker sent twice counts once
     changes: list[Mapping[str, Any]] = []

@@ -40,7 +40,7 @@ Bronze holds change events in the order they arrived. The events of one source t
 - A run is repeatable: the same rows and cursor give the same result, whatever the order of arrival.
 - One transaction that never completes holds back everything after it. That is intended; the alternative publishes a ledger with a hole.
 - Harder: a second partition on the transaction topic would break the assumption, and nothing in `assemble` could notice.
-- Harder: `assemble` needs every bronze row, because an event of a pending transaction can be far below the cursor. It reads the images only of pending transactions, but the scan grows with bronze.
+- Harder: an event of a pending transaction can be far below the cursor, so bronze has to be read by transaction id. `lake/applier/bronze_reader.py` does that, and `assemble` does not depend on it: more rows than needed change nothing.
 - Until milestone 3b, an unsupported change stops every later run as well. There is no quarantine and no `resolve` yet.
 
 ## 5. How to break it
