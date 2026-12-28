@@ -12,7 +12,7 @@ from datetime import timedelta
 import pytest
 
 from lake import stack
-from lake.applier.run_records import records
+from lake.applier.run_records import records, unfinished_publishes
 from lake.catalog import connect_catalog
 from lake.query import connect_lake, query
 from lake.settings import REPO_ROOT, StackSettings
@@ -58,7 +58,8 @@ def test_traffic_in_postgres_appears_in_published_silver(lake_stack: StackSettin
         assert len(published(catalog, names.silver_entries)) > before
         assert_silver_equals_source(lake_stack, catalog)
 
-    assert {row["state"] for row in records(catalog, names)} == {"complete"}
+    assert {row["state"] for row in records(catalog, names)} == {"publishing", "complete"}
+    assert unfinished_publishes(catalog, names) == []
 
 
 def test_a_run_right_after_traffic_waits_for_all_of_it(lake_stack: StackSettings) -> None:
@@ -88,7 +89,7 @@ def test_a_run_right_after_traffic_waits_for_all_of_it(lake_stack: StackSettings
     assert "published, 1 source transactions" in ledgerlake(lake_stack, "run")
     assert main_snapshots(catalog, names) == before
     idle = records(catalog, names)[-1]
-    assert (idle["state"], idle["seq"]) == ("complete", record["seq"] + 1)
+    assert (idle["state"], idle["seq"]) == ("complete", record["seq"] + 2)
     assert idle["cursor_lsn"] > record["cursor_lsn"]
 
 

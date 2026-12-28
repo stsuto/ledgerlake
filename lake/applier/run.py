@@ -1,13 +1,10 @@
-"""One run: checkpoint, read, assemble, write to a branch, audit, then publish or block.
+"""One run: lock, recover, checkpoint, read, write to a branch, audit, then publish or block.
 
 Readers of silver see nothing of a run until `publish` moves `main`. If anything before that
 fails, or the process dies, `main` is exactly as it was.
 
-There is no lock and no recovery yet (SPEC.md, "Applier and audit gate"). A run that dies between
-the publish commits and its `complete` record leaves tables ahead of the cursor.
-The next run applies the same rows again: accounts are upserted, which is harmless, but repeated
-entries or lines fail check I8, and every later run is blocked. Milestone 3a makes such a publish
-finishable.
+Publishing is three commits, so the process can also die in the middle of it. The next run then
+finishes that publish before it does anything else (`publish.recover`).
 """
 
 from __future__ import annotations
@@ -15,7 +12,9 @@ from __future__ import annotations
 import enum
 import uuid
 from dataclasses import dataclass
+from typing import Any
 
+import psycopg
 from pyiceberg.catalog import Catalog
 
 from lake.applier.assembly import UnsupportedChange
@@ -27,14 +26,16 @@ from lake.applier.checkpoint import (
     take_checkpoint,
     wait_for_checkpoint,
 )
-from lake.applier.publish import PublishRejected, publish
-from lake.applier.run_records import BLOCKED, COMPLETE, append_record, latest_cursor
+from lake.applier.lock import holds_run_lock, run_lock
+from lake.applier.publish import PublishRejected, finish_publish, recover, require_ancestors
+from lake.applier.run_records import BLOCKED, COMPLETE, PUBLISHING, append_record, latest_cursor
 from lake.applier.silver_rows import silver_rows
 from lake.audit import source_schema
 from lake.audit.gate import CheckResult, audit
+from lake.crashpoints import crash_point
 from lake.settings import load_stack_settings
 from lake.tables import LakeNames
-from source.connection import RUN, SourceSettings, connect
+from source.connection import SourceSettings
 
 
 class Outcome(enum.Enum):
@@ -60,115 +61,82 @@ def run(
 ) -> RunResult:
     """One run against `source`, or against the source database of the stack if none is given.
 
-    Raises `CheckpointNotCaptured` if change capture does not deliver the checkpoint in time. There
-    is no run record then, and `main` is untouched."""
+    Three things end a run without a result, and without a record of its own:
+    `AnotherRunIsActive`, `CheckpointNotCaptured` when change capture does not deliver the
+    checkpoint in time, and `PublishRejected` when a publish has moved some tables and cannot move
+    the others.
+    """
+    # One connection holds the lock from the first step to the last. Without it, two runs could
+    # each move some of the three tables.
+    with run_lock(source or load_stack_settings().source) as conn:
+        recover(catalog, names)
+        # Only now: until its publish is finished, the branches of a dead run are evidence.
+        drop_audit_branches(catalog, names)
+        return _apply(catalog, names, conn, checkpoint_timeout_seconds)
+
+
+def _apply(catalog: Catalog, names: LakeNames, conn: psycopg.Connection, timeout_seconds: int) -> RunResult:
     run_id = uuid.uuid4().hex
-    drop_audit_branches(catalog, names)
     cursor = latest_cursor(catalog, names)
 
+    def block(reason: str, transactions: int = 0, **found: Any) -> RunResult:
+        # The cursor stays where it was, so the next run reads the same transactions again.
+        append_record(catalog, names, run_id=run_id, state=BLOCKED, cursor=cursor, reason=reason, **found)
+        return RunResult(run_id, Outcome.BLOCKED, transactions, reason)
+
     # Fix the point in the source at which this run compares.
-    with connect(source or load_stack_settings().source, RUN, autocommit=True) as conn:
-        try:
-            checkpoint = take_checkpoint(conn)
-        except SchemaMismatch as error:
-            # Before bronze is read: with another schema, nothing says what its rows mean.
-            reason = f"failed checks: {source_schema.CHECK}"
-            append_record(
-                catalog,
-                names,
-                run_id=run_id,
-                state=BLOCKED,
-                cursor=cursor,
-                reason=reason,
-                checks=[CheckResult(source_schema.CHECK, error.offending)],
-            )
-            return RunResult(run_id, Outcome.BLOCKED, 0, reason)
+    try:
+        checkpoint = take_checkpoint(conn)
+    except SchemaMismatch as error:
+        # Before bronze is read: with another schema, nothing says what its rows mean.
+        check = CheckResult(source_schema.CHECK, error.offending)
+        return block(f"failed checks: {check.check}", checks=[check])
+    crash_point("run.after_checkpoint")
 
     # Read and assemble. Whole source transactions only, in commit order, up to the checkpoint.
-    captured = wait_for_checkpoint(catalog, names, checkpoint, cursor, checkpoint_timeout_seconds)
-    transactions, committed_at = captured.transactions, captured.committed_at
+    captured = wait_for_checkpoint(catalog, names, checkpoint, cursor, timeout_seconds)
+    count = len(captured.transactions)
+    found: dict[str, Any] = {
+        "checkpoint_id": checkpoint.id,
+        "checkpoint_committed_at": captured.committed_at,
+    }
     if has_snapshot_reads(catalog, names):
-        reason = "bronze holds a snapshot-read event; capture must start with snapshot.mode=no_data"
-        append_record(
-            catalog,
-            names,
-            run_id=run_id,
-            state=BLOCKED,
-            cursor=cursor,
-            reason=reason,
-            checkpoint_id=checkpoint.id,
-            checkpoint_committed_at=committed_at,
+        return block(
+            "bronze holds a snapshot-read event; capture must start with snapshot.mode=no_data", **found
         )
-        return RunResult(run_id, Outcome.BLOCKED, 0, reason)
-    count = len(transactions)
     try:
-        rows = silver_rows(transactions)
+        rows = silver_rows(captured.transactions)
     except UnsupportedChange as error:
-        reason = str(error)
-        append_record(
-            catalog,
-            names,
-            run_id=run_id,
-            state=BLOCKED,
-            cursor=cursor,
-            reason=reason,
-            checkpoint_id=checkpoint.id,
-            checkpoint_committed_at=committed_at,
-        )
-        return RunResult(run_id, Outcome.BLOCKED, count, reason)
+        return block(str(error), count, **found)
 
     # Write to a branch of each table, and audit exactly the snapshots that would be published.
     targets = write_branches(catalog, names, run_id, rows)
     checks = audit(catalog, names, targets, checkpoint)
+    found |= {"targets": targets, "checks": checks}
     failed = [check.check for check in checks if not check.passed]
     if failed:
-        # The cursor stays where it was, so the next run reads the same transactions again.
-        reason = f"failed checks: {', '.join(failed)}"
-        append_record(
-            catalog,
-            names,
-            run_id=run_id,
-            state=BLOCKED,
-            cursor=cursor,
-            reason=reason,
-            targets=targets,
-            checks=checks,
-            checkpoint_id=checkpoint.id,
-            checkpoint_committed_at=committed_at,
-        )
-        return RunResult(run_id, Outcome.BLOCKED, count, reason)
+        return block(f"failed checks: {', '.join(failed)}", count, **found)
 
+    # Check all that can be checked before the `publishing` record: from then on, every later run
+    # has to finish this publish before it does anything else.
+    if not holds_run_lock(conn):
+        # Another run may have started since, and may be publishing right now.
+        return block("the run's lock was lost: its connection to the source database dropped", count, **found)
     try:
-        publish(catalog, targets)
+        require_ancestors(catalog, targets)
     except PublishRejected as error:
-        if error.published:
-            # Some tables have moved and some have not. No record can make that right.
-            raise
-        reason = f"publish rejected: {error}"
-        append_record(
-            catalog,
-            names,
-            run_id=run_id,
-            state=BLOCKED,
-            cursor=cursor,
-            reason=reason,
-            targets=targets,
-            checks=checks,
-            checkpoint_id=checkpoint.id,
-            checkpoint_committed_at=committed_at,
-        )
-        return RunResult(run_id, Outcome.BLOCKED, count, reason)
+        return block(f"publish rejected: {error}", count, **found)
 
-    # The new cursor is written last. Until this record exists the run does not count as done.
-    append_record(
+    crash_point("run.before_publishing_record")
+    publishing = append_record(
         catalog,
         names,
         run_id=run_id,
-        state=COMPLETE,
-        cursor=transactions[-1].end_lsn,
-        targets=targets,
-        checks=checks,
-        checkpoint_id=checkpoint.id,
-        checkpoint_committed_at=committed_at,
+        state=PUBLISHING,
+        cursor=captured.transactions[-1].end_lsn,  # where the next run starts once this one is complete
+        **found,
     )
-    return RunResult(run_id, Outcome.PUBLISHED, count)
+    crash_point("run.after_publishing_record")
+    closed = finish_publish(catalog, names, publishing)
+    outcome = Outcome.PUBLISHED if closed["state"] == COMPLETE else Outcome.BLOCKED
+    return RunResult(run_id, outcome, count, closed["reason"])

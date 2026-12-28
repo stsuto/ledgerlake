@@ -234,3 +234,15 @@ def test_any_other_schema_change_fails_and_leaves_no_checkpoint(
     # The locks are gone with the transaction, so the writers are not held up.
     held = "SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND mode = 'ShareLock'"
     assert run_conn.execute(held).fetchone() == (0,)
+
+
+def test_a_ledger_table_that_is_gone_fails_c5_although_it_cannot_be_locked(
+    source: SourceSettings, run_conn: psycopg.Connection
+) -> None:
+    with connect(source, OWNER) as conn:
+        conn.execute("ALTER TABLE journal_lines RENAME TO lines")
+    with pytest.raises(SchemaMismatch) as mismatch:
+        take_checkpoint(run_conn)
+    assert {row["table_name"] for row in mismatch.value.offending} == {"journal_lines"}
+    assert all(row["found"] is None for row in mismatch.value.offending)
+    assert len(mismatch.value.offending) == 6

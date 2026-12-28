@@ -51,7 +51,7 @@ Until now a run published whatever had arrived in bronze, and its checks looked 
 - Harder: every run writes a row to the source, and that row holds every balance. That is fine at this size and would not be with millions of accounts.
 - Harder: the checkpoint holds up all writers while it waits for the slowest open one. A session that is left open after a write to the ledger holds up the run and every new writer, with no time limit. `--checkpoint-timeout` does not cover that wait; it starts when the checkpoint is committed.
 - `source_checkpoints` is checked by C5 but not locked: `ledger_run` may not lock it, and the spec locks the three ledger tables only. A change to it between C5 and the insert is found by the next run.
-- If one of the three ledger tables does not exist at all, the lock fails before C5 runs. The run then ends with Postgres's error and without a record. `main` is untouched.
+- If one of the three ledger tables does not exist at all, the lock fails before C5 runs. `take_checkpoint` then runs C5 by itself, so that the run is blocked with a record like any other schema change.
 - A `blocked` run on S1 or S2 stays blocked. The lost transaction does not come back, and `resolve` will not apply to it.
 
 ## 5. How to break it

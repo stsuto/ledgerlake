@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from pyiceberg.catalog import Catalog
+from pyiceberg.table import Table
 
 from lake.audit.gate import CheckResult
 from lake.tables import AUDIT_RUNS, LakeNames, arrow_table
@@ -23,17 +24,41 @@ PUBLISHING = "publishing"
 COMPLETE = "complete"
 BLOCKED = "blocked"
 
+Record = dict[str, Any]  # one row of ops.audit_runs
 
-def records(catalog: Catalog, names: LakeNames) -> list[dict[str, Any]]:
+# In the order of `LakeNames.silver`.
+SNAPSHOT_COLUMNS = ("accounts_snapshot_id", "entries_snapshot_id", "lines_snapshot_id")
+
+
+def records(catalog: Catalog, names: LakeNames) -> list[Record]:
     """Every record, oldest first."""
-    rows: list[dict[str, Any]] = catalog.load_table(names.audit_runs).scan().to_arrow().to_pylist()
-    return sorted(rows, key=lambda row: row["seq"])
+    return _records(catalog.load_table(names.audit_runs))
 
 
 def latest_cursor(catalog: Catalog, names: LakeNames) -> int:
     """The LSN of the END marker of the last applied source transaction; 0 before the first run."""
-    complete = [row for row in records(catalog, names) if row["state"] == COMPLETE]
-    return int(complete[-1]["cursor_lsn"]) if complete else 0
+    return _cursor(records(catalog, names))
+
+
+def unfinished_publishes(catalog: Catalog, names: LakeNames) -> list[Record]:
+    """The `publishing` records without a later record of the same run, oldest first.
+
+    Not simply "the newest record, if it is `publishing`": a run that lost its lock can append
+    `blocked` after the `publishing` of the run that took over, and would hide it.
+    """
+    last_of_run = {row["run_id"]: row for row in records(catalog, names)}
+    unfinished = [row for row in last_of_run.values() if row["state"] == PUBLISHING]
+    return sorted(unfinished, key=lambda row: row["seq"])
+
+
+def closing_record(catalog: Catalog, names: LakeNames, publishing: Record) -> Record | None:
+    """The record that closed this publish, or None while it is open."""
+    return _closing(records(catalog, names), publishing)
+
+
+def record_targets(names: LakeNames, record: Record) -> dict[str, int]:
+    """The three snapshots of a record, by table, in publishing order."""
+    return {name: record[column] for name, column in zip(names.silver, SNAPSHOT_COLUMNS, strict=True)}
 
 
 def append_record(
@@ -48,15 +73,10 @@ def append_record(
     checks: Sequence[CheckResult] = (),
     checkpoint_id: str | None = None,
     checkpoint_committed_at: datetime | None = None,
-) -> None:
-    # `seq` is computed from the same loaded table that is appended to, and the table has no
-    # commit retries. If another run appended in between, this commit fails instead of writing
-    # the same `seq` a second time.
+) -> Record:
     table = catalog.load_table(names.audit_runs)
-    used = table.scan(selected_fields=("seq",)).to_arrow()["seq"].to_pylist()
     snapshots = targets or {}
     row = {
-        "seq": max(used, default=0) + 1,
         "run_id": run_id,
         "state": state,
         "reason": reason,
@@ -67,6 +87,53 @@ def append_record(
         "lines_snapshot_id": snapshots.get(names.silver_lines),
         "check_results": json.dumps({check.check: check.offending for check in checks}, default=str),
         "checkpoint_committed_at": checkpoint_committed_at,
-        "recorded_at": datetime.now(UTC),
     }
+    return _append(table, _records(table), row)
+
+
+def close_publish(
+    catalog: Catalog, names: LakeNames, publishing: Record, state: str, reason: str | None = None
+) -> Record:
+    """Append the record that ends a publish: a copy of its `publishing` record with a new state.
+
+    Only if nobody has closed it before. A run that lost its lock can be overtaken: another run
+    finishes its publish, publishes more, and moves the cursor on. A second `complete` record with
+    the old cursor would then be the newest one, and the next run would apply rows again that
+    silver already has. Looking and appending use one loaded table, so a record that arrives in
+    between makes the commit fail.
+    """
+    table = catalog.load_table(names.audit_runs)
+    existing = _records(table)
+    closed = _closing(existing, publishing)
+    if closed is not None:
+        return closed
+    # The `publishing` record names the cursor of after the publish. A blocked run has not got there.
+    cursor = publishing["cursor_lsn"] if state == COMPLETE else _cursor(existing)
+    row = {**publishing, "state": state, "reason": reason, "cursor_lsn": cursor}
+    return _append(table, existing, row)
+
+
+def _append(table: Table, existing: list[Record], row: Record) -> Record:
+    # `seq` is computed from the same loaded table that is appended to, and the table has no
+    # commit retries. If another run appended in between, this commit fails instead of writing
+    # the same `seq` a second time.
+    row = {**row, "seq": existing[-1]["seq"] + 1 if existing else 1, "recorded_at": datetime.now(UTC)}
     table.append(arrow_table(AUDIT_RUNS, [row]))
+    return row
+
+
+def _records(table: Table) -> list[Record]:
+    rows: list[Record] = table.scan().to_arrow().to_pylist()
+    return sorted(rows, key=lambda row: row["seq"])
+
+
+def _cursor(existing: list[Record]) -> int:
+    complete = [row for row in existing if row["state"] == COMPLETE]
+    return int(complete[-1]["cursor_lsn"]) if complete else 0
+
+
+def _closing(existing: list[Record], publishing: Record) -> Record | None:
+    later = [
+        row for row in existing if row["run_id"] == publishing["run_id"] and row["seq"] > publishing["seq"]
+    ]
+    return later[0] if later else None

@@ -66,6 +66,17 @@ class CapturedCheckpoint:
 
 def take_checkpoint(conn: psycopg.Connection) -> Checkpoint:
     """Write a checkpoint in one transaction. `conn` is in autocommit mode, as `ledger_run`."""
+    try:
+        return _take_checkpoint(conn)
+    except psycopg.errors.UndefinedTable as error:
+        # A ledger table is gone, so the lock failed before C5 could say so. Ask it now.
+        offending = offending_columns(conn)
+        if not offending:
+            raise
+        raise SchemaMismatch(offending) from error
+
+
+def _take_checkpoint(conn: psycopg.Connection) -> Checkpoint:
     with conn.transaction():
         # First, before anything is read. The locks wait for every writer that has begun to write
         # and hold back the others, so each source transaction is wholly before or wholly after

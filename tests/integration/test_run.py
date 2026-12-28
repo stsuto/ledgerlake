@@ -10,10 +10,13 @@ from typing import Any
 import psycopg
 import pytest
 from pyiceberg.catalog import Catalog
+from pyiceberg.table import Table
 
+from lake.applier import publish as publish_module
 from lake.applier import run as run_module
 from lake.applier.checkpoint import Checkpoint, CheckpointNotCaptured
-from lake.applier.publish import PublishRejected
+from lake.applier.lock import AnotherRunIsActive
+from lake.applier.publish import PublishRejected, move_main
 from lake.applier.run import Outcome, RunResult, run
 from lake.applier.run_records import records
 from lake.audit.gate import audit
@@ -24,7 +27,7 @@ from source.connection import OWNER, RUN, connect
 from tests.fixtures.recording import bronze_rows
 from tests.integration.lakes import fill_bronze, main_snapshots, new_lake, published
 from tests.integration.recorded_source import COMMITTED_AT, RecordedSource, new_recorded_source
-from tests.support import SourceDatabases
+from tests.support import SUPERUSER, SourceDatabases
 
 Rows = list[dict[str, Any]]
 
@@ -104,8 +107,9 @@ def test_a_run_publishes_every_complete_transaction(
     assert (result.outcome, result.transactions) == (Outcome.PUBLISHED, 38)
     assert_silver_equals_the_recording(catalog, names, rows)
     # The run record names the cursor and exactly the three snapshots that are published.
-    [record] = records(catalog, names)
-    assert (record["seq"], record["state"], record["run_id"]) == (1, "complete", result.run_id)
+    publishing, record = records(catalog, names)
+    assert (publishing["seq"], publishing["state"], publishing["run_id"]) == (1, "publishing", result.run_id)
+    assert (record["seq"], record["state"], record["run_id"]) == (2, "complete", result.run_id)
     [*_, checkpoint_marker] = end_markers(bronze(catalog, names))
     assert checkpoint_marker["lsn"] > end_markers(rows)[-1]["lsn"]
     assert record["cursor_lsn"] == checkpoint_marker["lsn"]
@@ -131,8 +135,8 @@ def test_an_idle_second_run_publishes_its_checkpoint_and_no_new_snapshot(
 
     assert (result.outcome, result.transactions) == (Outcome.PUBLISHED, 1)
     assert main_snapshots(catalog, names) == before
-    first, second = records(catalog, names)
-    assert (second["state"], second["seq"]) == ("complete", 2)
+    _, first, _, second = records(catalog, names)
+    assert (second["state"], second["seq"]) == ("complete", 4)
     # The cursor moves past the checkpoint, so the next run does not see it again.
     assert second["cursor_lsn"] == end_markers(bronze(catalog, names))[-1]["lsn"] > first["cursor_lsn"]
     assert {first["checkpoint_id"], second["checkpoint_id"]} == set(checkpoint_ids(recorded))
@@ -167,7 +171,7 @@ def test_a_run_stops_at_its_checkpoint(
     result = run_once(recorded)
 
     assert (result.outcome, result.transactions) == (Outcome.PUBLISHED, 20)
-    [record] = records(catalog, names)
+    _, record = records(catalog, names)
     assert middle < record["cursor_lsn"] < end_markers(rows)[19]["lsn"]
 
 
@@ -267,7 +271,12 @@ def test_two_runs_apply_what_arrives_in_two_parts(
     assert run_once(recorded).transactions == 18 + 1
 
     assert_silver_equals_the_recording(catalog, names, rows)
-    assert [record["seq"] for record in records(catalog, names)] == [1, 2]
+    assert [(record["seq"], record["state"]) for record in records(catalog, names)] == [
+        (1, "publishing"),
+        (2, "complete"),
+        (3, "publishing"),
+        (4, "complete"),
+    ]
 
 
 def test_an_unbalanced_entry_blocks_the_run_and_main_does_not_move(
@@ -407,11 +416,76 @@ def test_a_publish_rejected_half_way_is_not_recorded_as_blocked(
 ) -> None:
     recorded.commit(bronze_rows())
     fill_bronze(catalog, names, bronze_rows())
+    before = main_snapshots(catalog, names)
 
-    def reject_the_second_table(*args: Any) -> None:
-        raise PublishRejected("rejected", [names.silver_accounts])
+    def reject_the_second_table(table: Table, target: int, published: list[str]) -> None:
+        if published:
+            raise PublishRejected("rejected", published)
+        move_main(table, target, published)
 
-    monkeypatch.setattr(run_module, "publish", reject_the_second_table)
-    with pytest.raises(PublishRejected):
-        run_once(recorded)
-    assert records(catalog, names) == []
+    with monkeypatch.context() as patch:
+        patch.setattr(publish_module, "move_main", reject_the_second_table)
+        with pytest.raises(PublishRejected) as rejected:
+            run_once(recorded)
+
+    # One table has moved, so "blocked" would be wrong. The open record is what the next run needs.
+    assert rejected.value.published == [names.silver_accounts]
+    [record] = records(catalog, names)
+    assert record["state"] == "publishing"
+    assert main_snapshots(catalog, names) == before | {names.silver_accounts: record["accounts_snapshot_id"]}
+
+
+def test_a_second_run_is_refused_while_the_first_is_active(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded.commit(bronze_rows())
+    fill_bronze(catalog, names, bronze_rows())
+    before = main_snapshots(catalog, names)
+
+    def audit_while_a_second_run_starts(*args: Any) -> Any:
+        with pytest.raises(AnotherRunIsActive):
+            run_once(recorded)
+        # It did nothing at all: no checkpoint, no record, and the first run's branches are there.
+        assert len(checkpoint_ids(recorded)) == 1
+        assert records(catalog, names) == []
+        assert main_snapshots(catalog, names) == before
+        assert len(catalog.load_table(names.silver_lines).metadata.refs) == 2
+        return audit(*args)
+
+    monkeypatch.setattr(run_module, "audit", audit_while_a_second_run_starts)
+    assert run_once(recorded).outcome is Outcome.PUBLISHED
+    assert_silver_equals_the_recording(catalog, names, bronze_rows())
+
+
+def test_a_run_that_lost_its_lock_does_not_publish_and_the_next_one_does(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded.commit(bronze_rows())
+    fill_bronze(catalog, names, bronze_rows())
+    before = main_snapshots(catalog, names)
+
+    def audit_and_drop_the_connection(*args: Any) -> Any:
+        with connect(recorded.settings, SUPERUSER, autocommit=True) as conn:
+            # Returns once the sessions have ended; there is one, the run's.
+            ended = conn.execute(
+                "SELECT pg_terminate_backend(pid, 10000) FROM pg_stat_activity "
+                "WHERE usename = %s AND datname = current_database()",
+                (RUN,),
+            ).fetchall()
+        assert ended == [(True,)]
+        return audit(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run_module, "audit", audit_and_drop_the_connection)
+        result = run_once(recorded)
+
+    # Its checks passed, and it still may not publish.
+    assert result.outcome is Outcome.BLOCKED
+    assert result.reason is not None
+    assert "lock was lost" in result.reason
+    assert main_snapshots(catalog, names) == before
+    [record] = records(catalog, names)
+    assert (record["state"], record["cursor_lsn"]) == ("blocked", 0)
+
+    assert run_once(recorded).outcome is Outcome.PUBLISHED
+    assert_silver_equals_the_recording(catalog, names, bronze_rows())

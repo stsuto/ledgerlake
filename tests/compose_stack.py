@@ -2,7 +2,8 @@
 
 It has its own project name and its own ports, so a test run neither touches the data of a
 running `dev up` nor needs its ports. The project name comes from the folder: two worktrees or
-clones on one machine do not share a stack either.
+clones on one machine do not share a stack either. Two test processes in the same folder would; to
+run parts of the slow layers at the same time, give each process its own LEDGERLAKE_TEST_SHARD.
 """
 
 from __future__ import annotations
@@ -25,7 +26,9 @@ def running_stack() -> Iterator[StackSettings]:
     """`dev up` before, `dev down` after. The settings carry the environment that a subprocess
     needs to reach the same stack."""
     folder = hashlib.sha256(str(REPO_ROOT).encode()).hexdigest()[:8]
-    overrides = {"COMPOSE_PROJECT_NAME": f"ledgerlake-test-{folder}", **_free_ports()}
+    shard = os.environ.get("LEDGERLAKE_TEST_SHARD", "")
+    project = f"ledgerlake-test-{folder}" + (f"-{shard}" if shard else "")
+    overrides = {"COMPOSE_PROJECT_NAME": project, **_free_ports()}
     with mock.patch.dict(os.environ, overrides):
         settings = load_stack_settings(ENV_EXAMPLE)
     # For the whole session, not only while the settings are read: `run` finds the source database

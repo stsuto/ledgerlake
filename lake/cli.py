@@ -17,6 +17,8 @@ from collections.abc import Sequence
 from lake import setup as lake_setup
 from lake import stack
 from lake.applier.checkpoint import TIMEOUT_SECONDS, CheckpointNotCaptured
+from lake.applier.lock import AnotherRunIsActive
+from lake.applier.publish import PublishRejected
 from lake.applier.run import Outcome, run
 from lake.catalog import connect_catalog
 from lake.settings import REPO_ROOT as REPO_ROOT
@@ -83,14 +85,21 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def run_once(*, checkpoint_timeout: int) -> int:
-    """One run. The exit code is not zero when the run was blocked, or failed for want of its
-    checkpoint."""
+    """One run. The exit code is zero only if it published."""
     catalog = connect_catalog(load_lake_settings())
+    # Each of these messages says what to look at; a traceback would only hide it.
     try:
         result = run(catalog, LakeNames(), checkpoint_timeout_seconds=checkpoint_timeout)
+    except AnotherRunIsActive as error:
+        print(f"run refused: {error}")
+        return 1
     except CheckpointNotCaptured as error:
-        # The message says where to look; a traceback would only hide it.
         print(f"run failed: {error}")
+        return 1
+    except PublishRejected as error:
+        moved = ", ".join(error.published)
+        print(f"run stopped in the middle of a publish; a person has to look. At their target: {moved}")
+        print(f"  {error}")
         return 1
     print(f"run {result.run_id}: {result.outcome.value}, {result.transactions} source transactions")
     if result.reason:

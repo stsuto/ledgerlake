@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import pytest
 from pyiceberg.catalog import Catalog
 
 from lake.applier.branches import write_branches
-from lake.applier.publish import PublishRejected, move_main, publish
+from lake.applier.publish import PublishRejected, move_main, move_tables, require_ancestors
 from lake.applier.silver_rows import SilverRows
 from lake.catalog import connect_catalog
 from lake.settings import StackSettings
@@ -23,6 +25,12 @@ def catalog(lake_stack: StackSettings) -> Catalog:
 @pytest.fixture
 def names(catalog: Catalog) -> LakeNames:
     return new_lake(catalog)
+
+
+def publish(catalog: Catalog, targets: Mapping[str, int]) -> None:
+    """The two halves of a publish, without the run records between them."""
+    require_ancestors(catalog, targets)
+    move_tables(catalog, targets)
 
 
 def one_entry(number: int) -> SilverRows:
