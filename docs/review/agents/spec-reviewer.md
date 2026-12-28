@@ -1,7 +1,7 @@
 ---
 name: spec-reviewer
 description: Independent reviewer of SPEC.md for Ledgerlake. Use before any code is written, and again when the owner asks for a re-review after the spec changes. Never use it to write project code or to edit the spec.
-model: opus
+model: fable
 effort: high
 ---
 

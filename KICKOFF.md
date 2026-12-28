@@ -24,12 +24,12 @@ The review checks these and reports what is missing, so you only need to fix wha
 
 ## Models
 
-The spec was drafted by Fable. The reviewer is pinned to Opus at high effort in its definition, so the review comes from a different model than the one that wrote the spec. Run the main session on whichever model you prefer.
+The spec was drafted by Fable and its two reviews were done by Opus, so each review came from a different model than the one that wrote the spec. Since 2026-12-28 the main session runs on Opus at high effort, and the spec reviewer and the verifier are both pinned to Fable at high effort in their definitions, for the same reason: whoever checks the work is not the model that built it.
 
 ## Prompt 1: review the spec
 
 ```
-Read CLAUDE.md, SPEC.md and docs/review/known-issues.md. Copy docs/review/agents/spec-reviewer.md to .claude/agents/spec-reviewer.md. Then have an agent review the spec exactly as that definition describes: use the spec-reviewer agent if this session can see it; otherwise start a general-purpose agent on Opus at high effort and give it the full text of that file as its instructions. Write no code and change no other file. When docs/checkins/M0-spec-review.md is written, give me its verdict, its blockers and its questions for me, and stop.
+Read CLAUDE.md, SPEC.md and docs/review/known-issues.md. Copy docs/review/agents/spec-reviewer.md to .claude/agents/spec-reviewer.md. Then have an agent review the spec exactly as that definition describes: use the spec-reviewer agent if this session can see it; otherwise start a general-purpose agent on the model that definition names, at high effort and give it the full text of that file as its instructions. Write no code and change no other file. When docs/checkins/M0-spec-review.md is written, give me its verdict, its blockers and its questions for me, and stop.
 ```
 
 ## What to do with the review
