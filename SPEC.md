@@ -1,8 +1,8 @@
 # Ledger-to-lakehouse: project spec
 
-Spec version 0.6 · 2026-12-28 · this file is the source of truth for the repo
+Spec version 0.7 · 2026-12-28 · this file is the source of truth for the repo
 
-Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. No acceptance criterion changed.
+Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. Version 0.7 adds the command `ledgerlake query`, from `docs/checkins/M2-answers.md`. No acceptance criterion changed in either.
 
 ## Summary and goals
 
@@ -90,6 +90,7 @@ The code splits into four Python packages in one repo: `source` (the schema and 
 | `uv run ledgerlake run` | One applier and audit run |
 | `uv run ledgerlake resolve` | Clears a blocked source transaction |
 | `uv run ledgerlake migrate` | Applies an additive schema change to silver. Built in milestone 5 |
+| `uv run ledgerlake query` | Runs one SQL query on the published tables and prints the result. Built in milestone 4; until then `python -m lake.query` does it |
 
 `dev up` does the following, and skips a step whose result already exists, so it can be run again after a stop:
 
