@@ -6,6 +6,7 @@ point. `os._exit` runs no cleanup, so this is what a kill leaves."""
 
 from __future__ import annotations
 
+import itertools
 import os
 import subprocess
 import sys
@@ -26,6 +27,9 @@ from tests.integration.lakes import main_snapshots
 from tests.integration.pipeline import assert_silver_equals_source
 
 NAMES = LakeNames()
+# A new seed for every plan. The same seed gives the same business keys, and the source refuses
+# those the second time: a test that is repeated on one stack would then write nothing.
+SEEDS = itertools.count(1000)
 
 
 def ledgerlake_run(settings: StackSettings, crash_point: str | None = None) -> int:
@@ -55,8 +59,8 @@ def wait_until_the_lock_is_free(settings: StackSettings) -> None:
             time.sleep(0.05)
 
 
-def write_traffic(settings: StackSettings, seed: int) -> None:
-    report = run_traffic(settings.source, plan_traffic(seed, operations_per_connection=5, merchants=2))
+def write_traffic(settings: StackSettings) -> None:
+    report = run_traffic(settings.source, plan_traffic(next(SEEDS), operations_per_connection=5, merchants=2))
     assert report.posted
 
 
@@ -80,7 +84,7 @@ def test_the_run_after_a_killed_one_loses_and_repeats_nothing(
     lake_stack: StackSettings, crash_point: str, moved: int, publishing: bool
 ) -> None:
     catalog = connect_catalog(lake_stack.lake)
-    write_traffic(lake_stack, seed=sum(crash_point.encode()))
+    write_traffic(lake_stack)
     before, records_before = main_snapshots(catalog, NAMES), len(records(catalog, NAMES))
 
     assert ledgerlake_run(lake_stack, crash_point) == crashpoints.EXIT_CODE
@@ -91,7 +95,7 @@ def test_the_run_after_a_killed_one_loses_and_repeats_nothing(
     assert len(left) == len(records(catalog, NAMES)) - records_before == int(publishing)
 
     # More changes arrive before anyone runs again.
-    write_traffic(lake_stack, seed=sum(crash_point.encode()) + 10_000)
+    write_traffic(lake_stack)
     wait_until_the_lock_is_free(lake_stack)
     assert ledgerlake_run(lake_stack) == 0
 
@@ -107,7 +111,7 @@ def test_the_run_after_a_killed_one_loses_and_repeats_nothing(
 
 def test_a_recovery_that_is_killed_is_recovered_too(lake_stack: StackSettings) -> None:
     catalog = connect_catalog(lake_stack.lake)
-    write_traffic(lake_stack, seed=501)
+    write_traffic(lake_stack)
     before = main_snapshots(catalog, NAMES)
     for crash_point, moved in (("publish.after_accounts", 1), ("publish.after_journal_entries", 2)):
         assert ledgerlake_run(lake_stack, crash_point) == crashpoints.EXIT_CODE

@@ -22,7 +22,9 @@ from lake.applier.branches import drop_audit_branches, write_branches
 from lake.applier.bronze_reader import has_snapshot_reads
 from lake.applier.checkpoint import (
     TIMEOUT_SECONDS,
+    LedgerBusy,
     SchemaMismatch,
+    limit_lock_wait,
     take_checkpoint,
     wait_for_checkpoint,
 )
@@ -36,6 +38,8 @@ from lake.crashpoints import crash_point
 from lake.settings import load_stack_settings
 from lake.tables import LakeNames
 from source.connection import SourceSettings
+
+LOCK_LOST = "the run's lock was lost: its connection to the source database dropped"
 
 
 class Outcome(enum.Enum):
@@ -61,10 +65,10 @@ def run(
 ) -> RunResult:
     """One run against `source`, or against the source database of the stack if none is given.
 
-    Three things end a run without a result, and without a record of its own:
-    `AnotherRunIsActive`, `CheckpointNotCaptured` when change capture does not deliver the
-    checkpoint in time, and `PublishRejected` when a publish has moved some tables and cannot move
-    the others.
+    Four things end a run without a result, and without a record of its own: `AnotherRunIsActive`,
+    `LedgerBusy` when a writer keeps the checkpoint from its locks, `CheckpointNotCaptured` when
+    change capture does not deliver the checkpoint in time, and `PublishRejected` when a publish
+    has moved some tables and cannot move the others.
     """
     # One connection holds the lock from the first step to the last. Without it, two runs could
     # each move some of the three tables.
@@ -85,12 +89,18 @@ def _apply(catalog: Catalog, names: LakeNames, conn: psycopg.Connection, timeout
         return RunResult(run_id, Outcome.BLOCKED, transactions, reason)
 
     # Fix the point in the source at which this run compares.
+    limit_lock_wait(conn, timeout_seconds)
     try:
         checkpoint = take_checkpoint(conn)
     except SchemaMismatch as error:
         # Before bronze is read: with another schema, nothing says what its rows mean.
         check = CheckResult(source_schema.CHECK, error.offending)
         return block(f"failed checks: {check.check}", checks=[check])
+    except psycopg.errors.LockNotAvailable as error:
+        raise LedgerBusy(
+            f"the ledger tables could not be locked after {timeout_seconds} s: a session has written "
+            "to them and has not ended its transaction. Look for it in pg_stat_activity."
+        ) from error
     crash_point("run.after_checkpoint")
 
     # Read and assemble. Whole source transactions only, in commit order, up to the checkpoint.
@@ -100,6 +110,11 @@ def _apply(catalog: Catalog, names: LakeNames, conn: psycopg.Connection, timeout
         "checkpoint_id": checkpoint.id,
         "checkpoint_committed_at": captured.committed_at,
     }
+    # The wait can be long, and another run may have started in it. This run must not write to the
+    # silver tables then, not even to its own branch: every commit to a table changes its metadata,
+    # and could make a commit of the run that has the lock now fail.
+    if not holds_run_lock(conn):
+        return block(LOCK_LOST, count, **found)
     if has_snapshot_reads(catalog, names):
         return block(
             "bronze holds a snapshot-read event; capture must start with snapshot.mode=no_data", **found
@@ -121,7 +136,7 @@ def _apply(catalog: Catalog, names: LakeNames, conn: psycopg.Connection, timeout
     # has to finish this publish before it does anything else.
     if not holds_run_lock(conn):
         # Another run may have started since, and may be publishing right now.
-        return block("the run's lock was lost: its connection to the source database dropped", count, **found)
+        return block(LOCK_LOST, count, **found)
     try:
         require_ancestors(catalog, targets)
     except PublishRejected as error:

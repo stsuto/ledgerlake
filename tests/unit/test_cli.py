@@ -6,11 +6,13 @@ import subprocess
 import sys
 from typing import Any
 
+import psycopg
 import pytest
+from pyiceberg.exceptions import CommitFailedException
 
 from lake import cli, stack
 from lake.applier import run as cli_run
-from lake.applier.checkpoint import CheckpointNotCaptured
+from lake.applier.checkpoint import CheckpointNotCaptured, LedgerBusy
 from lake.applier.lock import AnotherRunIsActive
 from lake.applier.publish import PublishRejected
 
@@ -91,6 +93,12 @@ def test_a_checkpoint_that_does_not_arrive_is_a_message_and_not_a_traceback(
     [
         (AnotherRunIsActive("another run is active"), "run refused: another run is active"),
         (PublishRejected("rejected", ["silver.accounts"]), "At their target: silver.accounts"),
+        (LedgerBusy("a session is open"), "run failed: a session is open"),
+        (
+            psycopg.OperationalError("connection dropped"),
+            "run failed: the source database: connection dropped",
+        ),
+        (CommitFailedException("conflict"), "another process committed to the lake at the same moment"),
     ],
 )
 def test_a_run_that_could_not_run_says_why_and_exits_non_zero(

@@ -49,7 +49,8 @@ Until now a run published whatever had arrived in bronze, and its checks looked 
 - An idle run publishes one source transaction, its checkpoint. The three tables keep their snapshots, but the comparison still happens, so a run on a quiet system is a check of the whole pipeline.
 - S1 and S2 fail together with other checks. An entry that is broken on the way fails I1, S1 and S2. An entry that is broken in the source and arrives as it is fails I1 only.
 - Harder: every run writes a row to the source, and that row holds every balance. That is fine at this size and would not be with millions of accounts.
-- Harder: the checkpoint holds up all writers while it waits for the slowest open one. A session that is left open after a write to the ledger holds up the run and every new writer, with no time limit. `--checkpoint-timeout` does not cover that wait; it starts when the checkpoint is committed.
+- Harder: the checkpoint holds up all writers while it waits for the slowest open one. The wait for each of the three locks ends after `--checkpoint-timeout`, and so does the hold-up. Without that limit, one forgotten session and one run stopped the source for good (found by the verifier). With the default, writers can still stand still for two minutes.
+- The checkpoint's transaction id is cut to 32 bits, because that is all that change capture sends. After 2^32 transactions the two would otherwise never be equal, and no run would find its checkpoint (suspected by the verifier). Tried on a Postgres whose counter was set past 2^32: `pg_current_xact_id()` gave 4294968050, and the BEGIN message of `pgoutput` said 754.
 - `source_checkpoints` is checked by C5 but not locked: `ledger_run` may not lock it, and the spec locks the three ledger tables only. A change to it between C5 and the insert is found by the next run.
 - If one of the three ledger tables does not exist at all, the lock fails before C5 runs. `take_checkpoint` then runs C5 by itself, so that the run is blocked with a record like any other schema change.
 - The slot that is moved by hand, which milestone 2 could not notice (ADR-0005), is noticed now. Tried once on a stack of its own: Debezium stopped, 13 entries written, `pg_replication_slot_advance`, Debezium started. The next run was blocked by S1 and S2 and `main` did not move. The test for this drops a whole transaction from bronze instead, because a moved slot spoils the stack for every test after it.
@@ -63,6 +64,9 @@ Each of these was tried, and the named tests failed.
 | --- | --- |
 | Take no locks | `test_checkpoint.py`: `test_a_checkpoint_waits_for_a_writer_and_then_includes_its_rows`, `test_a_writer_waits_for_an_open_checkpoint`, `test_checkpoints_during_traffic_are_consistent_and_never_deadlock` |
 | Lock `accounts` first | `test_checkpoint.py`: `test_checkpoints_during_traffic_are_consistent_and_never_deadlock` |
+| Do not limit the wait for the locks | `test_run.py`: `test_a_run_gives_up_on_a_writer_that_stays_open_and_lets_the_others_go_on`, which then never ends |
+| Keep all 64 bits of the transaction id | `test_checkpoint.py`: `test_a_checkpoint_has_the_transaction_id_that_change_capture_sends` |
+| Run C5 before the locks are taken | `tests/verification/test_m3a_c5_inside_the_checkpoint.py`, the verifier's |
 | Go on when C5 finds a column | `test_checkpoint.py`: `test_any_other_schema_change_fails_and_leaves_no_checkpoint`, all seven cases |
 | C5: accept a new column that is NOT NULL | `test_any_other_schema_change_fails_and_leaves_no_checkpoint`, case `new not null` |
 | C5: refuse every new column | `test_checkpoint.py`: `test_a_new_nullable_column_passes` |

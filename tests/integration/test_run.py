@@ -14,7 +14,7 @@ from pyiceberg.table import Table
 
 from lake.applier import publish as publish_module
 from lake.applier import run as run_module
-from lake.applier.checkpoint import Checkpoint, CheckpointNotCaptured
+from lake.applier.checkpoint import Checkpoint, CheckpointNotCaptured, LedgerBusy
 from lake.applier.lock import AnotherRunIsActive
 from lake.applier.publish import PublishRejected, move_main
 from lake.applier.run import Outcome, RunResult, run
@@ -23,7 +23,7 @@ from lake.audit.gate import audit
 from lake.catalog import connect_catalog
 from lake.settings import StackSettings
 from lake.tables import SILVER_LINES, LakeNames, arrow_table
-from source.connection import OWNER, RUN, connect
+from source.connection import APP, OWNER, RUN, SourceSettings, connect
 from tests.fixtures.recording import bronze_rows
 from tests.integration.lakes import fill_bronze, main_snapshots, new_lake, published
 from tests.integration.recorded_source import COMMITTED_AT, RecordedSource, new_recorded_source
@@ -467,35 +467,72 @@ def test_a_second_run_is_refused_while_the_first_is_active(
     assert_silver_equals_the_recording(catalog, names, bronze_rows())
 
 
+def drop_the_connection_of_the_run(source: SourceSettings) -> None:
+    with connect(source, SUPERUSER, autocommit=True) as conn:
+        # Returns once the sessions have ended; there is one, the run's.
+        ended = conn.execute(
+            "SELECT pg_terminate_backend(pid, 10000) FROM pg_stat_activity "
+            "WHERE usename = %s AND datname = current_database()",
+            (RUN,),
+        ).fetchall()
+    assert ended == [(True,)]
+
+
+@pytest.mark.parametrize("step", ["wait_for_checkpoint", "audit"])
 def test_a_run_that_lost_its_lock_does_not_publish_and_the_next_one_does(
-    catalog: Catalog, names: LakeNames, recorded: RecordedSource, monkeypatch: pytest.MonkeyPatch
+    catalog: Catalog,
+    names: LakeNames,
+    recorded: RecordedSource,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
 ) -> None:
     recorded.commit(bronze_rows())
     fill_bronze(catalog, names, bronze_rows())
     before = main_snapshots(catalog, names)
+    original = getattr(run_module, step)
 
-    def audit_and_drop_the_connection(*args: Any) -> Any:
-        with connect(recorded.settings, SUPERUSER, autocommit=True) as conn:
-            # Returns once the sessions have ended; there is one, the run's.
-            ended = conn.execute(
-                "SELECT pg_terminate_backend(pid, 10000) FROM pg_stat_activity "
-                "WHERE usename = %s AND datname = current_database()",
-                (RUN,),
-            ).fetchall()
-        assert ended == [(True,)]
-        return audit(*args)
+    def drop_the_connection_first(*args: Any) -> Any:
+        drop_the_connection_of_the_run(recorded.settings)
+        return original(*args)
 
     with monkeypatch.context() as patch:
-        patch.setattr(run_module, "audit", audit_and_drop_the_connection)
+        patch.setattr(run_module, step, drop_the_connection_first)
         result = run_once(recorded)
 
-    # Its checks passed, and it still may not publish.
+    # Everything it waited for has arrived, its checks would pass, and it still may not publish.
     assert result.outcome is Outcome.BLOCKED
     assert result.reason is not None
     assert "lock was lost" in result.reason
     assert main_snapshots(catalog, names) == before
     [record] = records(catalog, names)
     assert (record["state"], record["cursor_lsn"]) == ("blocked", 0)
+    # A lock that was lost during the long wait is noticed before anything is written: a commit of
+    # this run could make one fail in the run that has the lock now.
+    branches = set(catalog.load_table(names.silver_lines).metadata.refs) - {"main"}
+    assert len(branches) == (1 if step == "audit" else 0)
 
     assert run_once(recorded).outcome is Outcome.PUBLISHED
     assert_silver_equals_the_recording(catalog, names, bronze_rows())
+
+
+def test_a_run_gives_up_on_a_writer_that_stays_open_and_lets_the_others_go_on(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource
+) -> None:
+    recorded.commit(bronze_rows())
+    fill_bronze(catalog, names, bronze_rows())
+    before = main_snapshots(catalog, names)
+    with connect(recorded.settings, APP) as writer:
+        writer.execute("UPDATE accounts SET version = version + 1 WHERE id = 1")
+        with pytest.raises(LedgerBusy, match="after 1 s"):
+            run_once(recorded)
+        # The run's own wait is over, so it no longer holds up a writer of another account.
+        with connect(recorded.settings, APP) as another:
+            another.execute("SET lock_timeout = '1s'")
+            another.execute("UPDATE accounts SET version = version + 1 WHERE id = 2")
+            another.rollback()
+        writer.rollback()
+    assert checkpoint_ids(recorded) == []
+    assert records(catalog, names) == []
+    assert main_snapshots(catalog, names) == before
+
+    assert run_once(recorded).outcome is Outcome.PUBLISHED

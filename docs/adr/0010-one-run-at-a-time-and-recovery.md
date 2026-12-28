@@ -28,7 +28,7 @@ Publishing three tables is three commits. A run that dies between them left silv
 **B, B and B.**
 
 - `lake/applier/lock.py` takes the lock with `pg_try_advisory_lock`, on an autocommit connection as `ledger_run`. The checkpoint uses the same connection. A run that does not get the lock ends at once with exit code 1 and leaves no record.
-- Before it publishes, a run asks Postgres on that same connection whether its session still has the lock. An error means no.
+- A run asks Postgres twice, on that same connection, whether its session still has the lock: after the wait for its checkpoint, before it writes a branch, and again before it publishes. An error means no.
 - `lake/applier/publish.py` has `finish_publish(record)`. The run that wrote the record and a run that recovers it both call it, so there is one path to test and to read. It moves each table that is not at its target yet, then closes the publish.
 - `close_publish` in `lake/applier/run_records.py` copies the `publishing` record and changes the state. It looks and appends on one loaded table, and the table has no commit retries, so a record that arrives in between makes the append fail.
 - If the first table cannot be moved, nothing has moved, and the publish is closed as `blocked`. If a later one cannot, the `publishing` record stays and every later run stops at it. `ledgerlake run` then says that a person has to look.
@@ -37,7 +37,8 @@ Publishing three tables is three commits. A run that dies between them left silv
 
 - A killed run costs nothing but time. The next run finishes its publish and then does its own work.
 - Recovery does not audit again. It publishes the three snapshots that passed.
-- There is a small gap between the lock check and the first commit. A lock lost there is not noticed; the ancestor check and the catalog's own requirement are what is left. `finish_publish` can be run by two processes at once, and both end with the same result.
+- Two runs that overlap disturb each other although each writes only to its own branch: every commit to a table changes that table's metadata, and the catalog refuses a commit that was made on older metadata. The first version asked for the lock only before the publish. The verifier showed that a run without a lock could then make a commit of the run that has it fail, in 5 of 8 rounds. With the check after the wait, the holder published in 6 of 6. A lock lost while a run writes its branches can still do it. The late commit then changes nothing, `ledgerlake run` says so, and running again works.
+- There is a small gap between the last lock check and the first commit. A lock lost there is not noticed; the ancestor check and the catalog's own requirement are what is left. `finish_publish` can be run by two processes at once, and both end with the same result.
 - The lock is per source database and says nothing about the lake. Two source databases that fed one lake would not exclude each other. There is one of each.
 - Postgres needs a moment to notice that a killed run's connection is gone. A run started in that moment is refused; starting it again works.
 - Harder: a publish that is half done and cannot go on has no command to resolve it. The MVP accepts that, because it needs two active runs, which the lock prevents.
@@ -56,13 +57,14 @@ Each of these was tried, and the named test failed. The tests are in `tests/inte
 | Record a half-done publish as `blocked` | `test_recovery.py`: `test_a_publish_that_cannot_be_finished_stops_every_later_run`; `test_run.py`: `test_a_publish_rejected_half_way_is_not_recorded_as_blocked` |
 | Give a `blocked` record the cursor of after the publish | `test_recovery.py`: `test_a_publish_that_cannot_move_its_first_table_is_closed_as_blocked` |
 | Ignore the answer of `pg_try_advisory_lock` | `tests/source/test_run_lock.py`: `test_a_second_run_is_refused_until_the_first_has_ended`; `test_run.py`: `test_a_second_run_is_refused_while_the_first_is_active` |
-| Do not check the lock before publishing | `test_run.py`: `test_a_run_that_lost_its_lock_does_not_publish_and_the_next_one_does` |
+| Do not check the lock before publishing, or not after the wait | `test_run.py`: `test_a_run_that_lost_its_lock_does_not_publish_and_the_next_one_does`, one case for each |
+| Allow commit retries on `ops.audit_runs` | `tests/verification/test_m3a_run_records_in_a_race.py`, the verifier's. Two runs could then write the same `seq`, or close one publish twice |
 | Do not look at all three tables before the `publishing` record | `test_run.py`: `test_a_run_that_lost_the_race_records_that_it_was_blocked` |
 
 ## 6. Interview questions
 
 1. **Three tables, three commits: how is that safe?** The run writes down its three targets first. Each move can be repeated, so whoever reads the record can finish the job. A reader that needs one consistent view takes the snapshot ids from the latest `complete` record.
 2. **Why an advisory lock and not a "running" flag?** Postgres drops the lock with the connection. A flag would survive a crash, and then someone has to guess whether its owner is alive.
-3. **What if the lock is lost in the middle of a run?** The run asks for it again before it publishes, on the same connection. If it is gone, the run records `blocked` and moves nothing.
+3. **What if the lock is lost in the middle of a run?** The run asks for it again before it writes its branches and before it publishes, on the same connection. If it is gone, the run records `blocked` and moves nothing.
 4. **And if it is lost after that check?** Then two runs may finish the same publish. Moving a table to a snapshot it already has does nothing, and only one of them can write the closing record.
 5. **Why does recovery not run the audit again?** The record names snapshots, and snapshots never change. They passed before the record was written.

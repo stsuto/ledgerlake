@@ -6,10 +6,11 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import Any, cast
 
 import psycopg
 import pytest
+from testcontainers.core.container import DockerContainer
 
 from lake.applier.checkpoint import Checkpoint, SchemaMismatch, Totals, take_checkpoint
 from source.connection import APP, OWNER, RUN, SourceSettings, connect
@@ -24,7 +25,7 @@ from source.seeder.posting import (
 from source.seeder.traffic import plan_traffic, run_traffic
 from tests.source.concurrency import wait_until_blocked
 from tests.source.sql_helpers import count, insert_entry, platform_account
-from tests.support import SUPERUSER
+from tests.support import POSTGRES_IMAGE, SUPERUSER, SourceDatabases
 
 
 @pytest.fixture
@@ -246,3 +247,37 @@ def test_a_ledger_table_that_is_gone_fails_c5_although_it_cannot_be_locked(
     assert {row["table_name"] for row in mismatch.value.offending} == {"journal_lines"}
     assert all(row["found"] is None for row in mismatch.value.offending)
     assert len(mismatch.value.offending) == 6
+
+
+@pytest.fixture
+def source_past_32_bits() -> Iterator[SourceSettings]:
+    """A source whose transaction counter has passed 2^32, as after years of traffic."""
+    server = "/usr/lib/postgresql/18/bin"
+    container = DockerContainer(POSTGRES_IMAGE).with_command("sleep infinity")
+    cast(dict[str, Any], container.ports)["5432/tcp"] = ("127.0.0.1",)
+    with container:
+        script = (
+            f"{server}/initdb -D /tmp/data --auth=trust && "
+            "echo 'host all all all trust' >> /tmp/data/pg_hba.conf && "
+            f"{server}/pg_resetwal --epoch=1 -D /tmp/data && "
+            f"{server}/pg_ctl -D /tmp/data -o '-c wal_level=logical -c listen_addresses=*' "
+            "-l /tmp/log -w start"
+        )
+        result = container.exec(["su", "postgres", "-c", script])
+        assert result.exit_code == 0, result.output
+        yield SourceDatabases("127.0.0.1", int(container.get_exposed_port(5432))).new()
+
+
+def test_a_checkpoint_has_the_transaction_id_that_change_capture_sends(
+    source_past_32_bits: SourceSettings,
+) -> None:
+    with connect(source_past_32_bits, RUN, autocommit=True) as conn:
+        checkpoint = take_checkpoint(conn)
+        # A row's xmin has 32 bits, like the id in the replication stream.
+        row = conn.execute(
+            "SELECT xmin::text::bigint, pg_snapshot_xmax(pg_current_snapshot())::text::bigint "
+            "FROM source_checkpoints"
+        ).fetchone()
+    assert row is not None
+    assert row[1] > 2**32
+    assert checkpoint.source_tx_id == row[0]

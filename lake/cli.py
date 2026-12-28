@@ -14,9 +14,12 @@ import subprocess
 import sys
 from collections.abc import Sequence
 
+import psycopg
+from pyiceberg.exceptions import CommitFailedException
+
 from lake import setup as lake_setup
 from lake import stack
-from lake.applier.checkpoint import TIMEOUT_SECONDS, CheckpointNotCaptured
+from lake.applier.checkpoint import TIMEOUT_SECONDS, CheckpointNotCaptured, LedgerBusy
 from lake.applier.lock import AnotherRunIsActive
 from lake.applier.publish import PublishRejected
 from lake.applier.run import Outcome, run
@@ -56,7 +59,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=int,
         default=TIMEOUT_SECONDS,
         metavar="SECONDS",
-        help="how long to wait until change capture has delivered the checkpoint (default: %(default)s)",
+        help="how long to wait for a table lock, and for the checkpoint to arrive (default: %(default)s)",
     )
 
     args = parser.parse_args(argv)
@@ -93,8 +96,18 @@ def run_once(*, checkpoint_timeout: int) -> int:
     except AnotherRunIsActive as error:
         print(f"run refused: {error}")
         return 1
-    except CheckpointNotCaptured as error:
+    except (CheckpointNotCaptured, LedgerBusy) as error:
         print(f"run failed: {error}")
+        return 1
+    except psycopg.OperationalError as error:
+        print(f"run failed: the source database: {error}")
+        return 1
+    except CommitFailedException as error:
+        # Two runs overlap when one has lost its lock. Every commit is made on the metadata the run
+        # has loaded, so the late one fails and changes nothing. If a publish had begun, the next
+        # run finishes it.
+        print("run failed: another process committed to the lake at the same moment. Run it again.")
+        print(f"  {error}")
         return 1
     except PublishRejected as error:
         moved = ", ".join(error.published)

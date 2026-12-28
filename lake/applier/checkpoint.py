@@ -57,11 +57,25 @@ class CheckpointNotCaptured(Exception):
     """The checkpoint, or a source transaction before it, is not complete in bronze in time."""
 
 
+class LedgerBusy(Exception):
+    """The ledger tables could not be locked in time. No checkpoint was written."""
+
+
 @dataclass(frozen=True)
 class CapturedCheckpoint:
     # Everything the run has to apply, in commit order. The checkpoint's own is the last.
     transactions: list[SourceTransaction]
     committed_at: datetime  # when Postgres committed the checkpoint
+
+
+def limit_lock_wait(conn: psycopg.Connection, timeout_seconds: int) -> None:
+    """Let no statement on `conn` wait longer than this for a table lock.
+
+    While the checkpoint waits for one open writer, every new writer queues up behind it. Without
+    a limit, one forgotten session and one run would together stop the source for good.
+    """
+    # At least one second: to Postgres, 0 means no limit.
+    conn.execute("SELECT set_config('lock_timeout', %s, false)", (f"{max(timeout_seconds, 1)}s",))
 
 
 def take_checkpoint(conn: psycopg.Connection) -> Checkpoint:
@@ -104,8 +118,10 @@ def _take_checkpoint(conn: psycopg.Connection) -> Checkpoint:
 
 
 def _read_ledger(conn: psycopg.Connection) -> Checkpoint:
+    # ::xid cuts the id to its low 32 bits, which is all that change capture sends. Without it, no
+    # run would find its checkpoint after the source has counted past 2^32 (ADR-0009).
     row = conn.execute(
-        "SELECT pg_current_xact_id()::text::bigint, (SELECT count(*) FROM journal_lines)"
+        "SELECT pg_current_xact_id()::xid::text::bigint, (SELECT count(*) FROM journal_lines)"
     ).fetchone()
     assert row is not None
     # sum() of a bigint is a numeric, which psycopg returns as a Decimal. int() of it is exact.
