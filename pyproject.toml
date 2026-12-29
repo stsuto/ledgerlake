@@ -8,6 +8,7 @@ dependencies = [
     "confluent-kafka==2.16.2",
     "duckdb==2.0.1",
     "psycopg[binary]==3.3.11",
+    "pydantic==2.14.4",
     "pyarrow==27.0.0",
     "pyiceberg[pyarrow]==0.12.0",
 ]

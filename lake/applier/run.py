@@ -1,4 +1,4 @@
-"""One run: lock, recover, checkpoint, read, write to a branch, audit, then publish or block.
+"""One run: lock, recover, checkpoint, read, validate, write to a branch, audit, publish or block.
 
 Readers of silver see nothing of a run until `publish` moves `main`. If anything before that
 fails, or the process dies, `main` is exactly as it was.
@@ -12,6 +12,7 @@ from __future__ import annotations
 import enum
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -24,16 +25,35 @@ from lake.applier.checkpoint import (
     TIMEOUT_SECONDS,
     LedgerBusy,
     SchemaMismatch,
+    entries_with_lines,
     limit_lock_wait,
     take_checkpoint,
     wait_for_checkpoint,
 )
 from lake.applier.lock import holds_run_lock, run_lock
 from lake.applier.publish import PublishRejected, finish_publish, recover, require_ancestors
-from lake.applier.run_records import BLOCKED, COMPLETE, PUBLISHING, append_record, latest_cursor
+from lake.applier.quarantine import (
+    Rejected,
+    published_ids,
+    quarantined_events,
+    set_aside_resolved,
+    write_rejected,
+)
+from lake.applier.resolve import resolutions
+from lake.applier.run_records import (
+    BLOCKED,
+    COMPLETE,
+    PUBLISHING,
+    append_record,
+    complete_runs,
+    latest_cursor,
+)
 from lake.applier.silver_rows import silver_rows
+from lake.applier.validate import validate
 from lake.audit import source_schema
-from lake.audit.gate import CheckResult, audit
+from lake.audit.gate import CheckResult, audit, check_changes
+from lake.audit.incident import Incident, write_report
+from lake.audit.reproduce import tables_without_rows
 from lake.crashpoints import crash_point
 from lake.settings import load_stack_settings
 from lake.tables import LakeNames
@@ -54,6 +74,9 @@ class RunResult:
     # How many source transactions the run applied, or tried to. Its own checkpoint is one.
     transactions: int = 0
     reason: str | None = None
+    # Those it did not apply. They are in quarantine for good if the run published.
+    quarantined: tuple[Rejected, ...] = ()
+    report: Path | None = None  # the incident report, if a check blocked the run
 
 
 def run(
@@ -82,11 +105,32 @@ def run(
 def _apply(catalog: Catalog, names: LakeNames, conn: psycopg.Connection, timeout_seconds: int) -> RunResult:
     run_id = uuid.uuid4().hex
     cursor = latest_cursor(catalog, names)
+    earlier_runs = complete_runs(catalog, names)
+    # What goes into the run record, filled in as the run finds it out.
+    found: dict[str, Any] = {}
+    count = 0
+    rejected: list[Rejected] = []
 
-    def block(reason: str, transactions: int = 0, **found: Any) -> RunResult:
+    def block(reason: str, report: Path | None = None) -> RunResult:
         # The cursor stays where it was, so the next run reads the same transactions again.
         append_record(catalog, names, run_id=run_id, state=BLOCKED, cursor=cursor, reason=reason, **found)
-        return RunResult(run_id, Outcome.BLOCKED, transactions, reason)
+        return RunResult(run_id, Outcome.BLOCKED, count, reason, tuple(rejected), report)
+
+    def block_on_checks(checks: list[CheckResult], **details: Any) -> RunResult:
+        reason = f"failed checks: {', '.join(check.check for check in checks if not check.passed)}"
+        found["checks"] = checks
+        # The report first. A run that dies in between has a report without a record, and the next
+        # run is blocked again. The other way round, a blocked run could have no report.
+        incident = Incident(
+            run_id=run_id,
+            names=names,
+            reason=reason,
+            checks=checks,
+            cursor=cursor,
+            quarantined=rejected,
+            **details,
+        )
+        return block(reason, write_report(incident))
 
     # Fix the point in the source at which this run compares.
     limit_lock_wait(conn, timeout_seconds)
@@ -94,8 +138,7 @@ def _apply(catalog: Catalog, names: LakeNames, conn: psycopg.Connection, timeout
         checkpoint = take_checkpoint(conn)
     except SchemaMismatch as error:
         # Before bronze is read: with another schema, nothing says what its rows mean.
-        check = CheckResult(source_schema.CHECK, error.offending)
-        return block(f"failed checks: {check.check}", checks=[check])
+        return block_on_checks([CheckResult(source_schema.CHECK, error.offending)])
     except psycopg.errors.LockNotAvailable as error:
         raise LedgerBusy(
             f"the ledger tables could not be locked after {timeout_seconds} s: a session has written "
@@ -105,42 +148,68 @@ def _apply(catalog: Catalog, names: LakeNames, conn: psycopg.Connection, timeout
 
     # Read and assemble. Whole source transactions only, in commit order, up to the checkpoint.
     captured = wait_for_checkpoint(catalog, names, checkpoint, cursor, timeout_seconds)
+    last_lsn = captured.transactions[-1].end_lsn
     count = len(captured.transactions)
-    found: dict[str, Any] = {
-        "checkpoint_id": checkpoint.id,
-        "checkpoint_committed_at": captured.committed_at,
-    }
+    found |= {"checkpoint_id": checkpoint.id, "checkpoint_committed_at": captured.committed_at}
     # The wait can be long, and another run may have started in it. This run must not write to the
     # silver tables then, not even to its own branch: every commit to a table changes its metadata,
     # and could make a commit of the run that has the lock now fail.
     if not holds_run_lock(conn):
-        return block(LOCK_LOST, count, **found)
+        return block(LOCK_LOST)
     if has_snapshot_reads(catalog, names):
-        return block(
-            "bronze holds a snapshot-read event; capture must start with snapshot.mode=no_data", **found
-        )
+        return block("bronze holds a snapshot-read event; capture must start with snapshot.mode=no_data")
+
+    # Decide what is applied. C4 comes before the row contracts, so that a delete cannot disappear
+    # into quarantine behind a malformed row of the same source transaction.
+    transactions, rejected = set_aside_resolved(captured.transactions, resolutions(catalog, names))
+    changes = check_changes(transactions)
+    where = {"checkpoint_id": checkpoint.id, "checkpoint_lsn": last_lsn}
+    if not changes.passed:
+        still_in_source = entries_with_lines(conn, transactions)
+        return block_on_checks([changes], transactions=transactions, still_in_source=still_in_source, **where)
     try:
-        rows = silver_rows(captured.transactions)
+        transactions, broken = validate(transactions, *published_ids(catalog, names))
     except UnsupportedChange as error:
-        return block(str(error), count, **found)
+        return block(str(error))  # C4 let something through that silver cannot take
+    rejected = [*rejected, *broken]
+    count = len(transactions)
+    found["quarantined"] = [item.transaction.source_tx_id for item in rejected]
+    write_rejected(catalog, names, run_id, rejected)
+    crash_point("run.after_quarantine")
+    try:
+        rows = silver_rows(transactions)
+    except UnsupportedChange as error:
+        return block(str(error))
 
     # Write to a branch of each table, and audit exactly the snapshots that would be published.
     targets = write_branches(catalog, names, run_id, rows)
-    checks = audit(catalog, names, targets, checkpoint)
-    found |= {"targets": targets, "checks": checks}
-    failed = [check.check for check in checks if not check.passed]
-    if failed:
-        return block(f"failed checks: {', '.join(failed)}", count, **found)
+    found["targets"] = targets
+    in_quarantine = [
+        *quarantined_events(catalog, names, earlier_runs),
+        *(event for item in rejected for event in item.transaction.events),
+    ]
+    result = audit(catalog, names, targets, checkpoint, transactions, in_quarantine)
+    checks = [changes, *result.checks]
+    found |= {"checks": checks, "degraded_accounts": result.degraded_accounts}
+    if not all(check.passed for check in checks):
+        return block_on_checks(
+            checks,
+            transactions=transactions,
+            targets=targets,
+            empty_tables=tables_without_rows(catalog, targets),
+            degraded_accounts=result.degraded_accounts,
+            **where,
+        )
 
     # Check all that can be checked before the `publishing` record: from then on, every later run
     # has to finish this publish before it does anything else.
     if not holds_run_lock(conn):
         # Another run may have started since, and may be publishing right now.
-        return block(LOCK_LOST, count, **found)
+        return block(LOCK_LOST)
     try:
         require_ancestors(catalog, targets)
     except PublishRejected as error:
-        return block(f"publish rejected: {error}", count, **found)
+        return block(f"publish rejected: {error}")
 
     crash_point("run.before_publishing_record")
     publishing = append_record(
@@ -148,10 +217,12 @@ def _apply(catalog: Catalog, names: LakeNames, conn: psycopg.Connection, timeout
         names,
         run_id=run_id,
         state=PUBLISHING,
-        cursor=captured.transactions[-1].end_lsn,  # where the next run starts once this one is complete
+        # Where the next run starts once this one is complete: past the checkpoint, and so past
+        # everything that this run has put into quarantine.
+        cursor=last_lsn,
         **found,
     )
     crash_point("run.after_publishing_record")
     closed = finish_publish(catalog, names, publishing)
     outcome = Outcome.PUBLISHED if closed["state"] == COMPLETE else Outcome.BLOCKED
-    return RunResult(run_id, outcome, count, closed["reason"])
+    return RunResult(run_id, outcome, count, closed["reason"], tuple(rejected))

@@ -26,6 +26,7 @@ from lake.tables import SILVER_LINES, LakeNames, arrow_table
 from source.connection import APP, OWNER, RUN, SourceSettings, connect
 from tests.fixtures.recording import bronze_rows
 from tests.integration.lakes import fill_bronze, main_snapshots, new_lake, published
+from tests.integration.pipeline import ALL_PASSED
 from tests.integration.recorded_source import COMMITTED_AT, RecordedSource, new_recorded_source
 from tests.support import SUPERUSER, SourceDatabases
 
@@ -120,7 +121,8 @@ def test_a_run_publishes_every_complete_transaction(
         names.silver_entries: record["entries_snapshot_id"],
         names.silver_lines: record["lines_snapshot_id"],
     }
-    assert json.loads(record["check_results"]) == {"I1": [], "I8": [], "S1": [], "S2": []}
+    assert json.loads(record["check_results"]) == ALL_PASSED
+    assert json.loads(record["quarantined_source_txs"]) == json.loads(record["degraded_accounts"]) == []
 
 
 def test_an_idle_second_run_publishes_its_checkpoint_and_no_new_snapshot(
@@ -292,7 +294,7 @@ def test_an_unbalanced_entry_blocks_the_run_and_main_does_not_move(
 
     result = run_once(recorded)
 
-    assert (result.outcome, result.reason) == (Outcome.BLOCKED, "failed checks: I1, S1, S2")
+    assert (result.outcome, result.reason) == (Outcome.BLOCKED, "failed checks: I1, I6, I7, S1, S2")
     assert main_snapshots(catalog, names) == before
     assert published(catalog, names.silver_accounts) == []
     [record] = records(catalog, names)

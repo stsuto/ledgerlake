@@ -3,8 +3,8 @@
 Every developer command is `uv run ledgerlake dev ...`, so that the same line works in
 PowerShell and on Linux CI. There is no Makefile.
 
-`dev up`, `dev seed` and `dev down` run the stack; `init` and `run` are the lake's own steps.
-`dev demo` and `resolve` arrive in milestones 4 and 3b.
+`dev up`, `dev seed`, `dev fault` and `dev down` run the stack; `init`, `run` and `resolve` are the
+lake's own steps. `dev demo` arrives in milestone 4.
 """
 
 from __future__ import annotations
@@ -20,13 +20,16 @@ from pyiceberg.exceptions import CommitFailedException
 from lake import setup as lake_setup
 from lake import stack
 from lake.applier.checkpoint import TIMEOUT_SECONDS, CheckpointNotCaptured, LedgerBusy
+from lake.applier.contracts import shown
 from lake.applier.lock import AnotherRunIsActive
 from lake.applier.publish import PublishRejected
+from lake.applier.resolve import ResolveRefused, resolve
 from lake.applier.run import Outcome, run
 from lake.catalog import connect_catalog
 from lake.settings import REPO_ROOT as REPO_ROOT
 from lake.settings import load_lake_settings, load_stack_settings
 from lake.tables import LakeNames
+from source.seeder.faults import FAULTS
 from source.seeder.traffic import DEFAULT_CONNECTIONS
 
 # The two test layers that need the compose stack (SPEC.md, "Testing and CI").
@@ -52,6 +55,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     seed.add_argument("--operations", type=int, default=50, help="operations per connection")
     seed.add_argument("--merchants", type=int, default=5)
 
+    fault = dev_commands.add_parser("fault", help="write broken data to the source, or repeat messages")
+    fault.add_argument("kind", choices=(*FAULTS, stack.REDELIVERY))
+
     commands.add_parser("init", help="create the lake tables, verify the DuckDB extensions")
     run_command = commands.add_parser("run", help="one applier and audit run")
     run_command.add_argument(
@@ -62,12 +68,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="how long to wait for a table lock, and for the checkpoint to arrive (default: %(default)s)",
     )
 
+    resolve_command = commands.add_parser("resolve", help="clear a source transaction that blocks every run")
+    resolve_command.add_argument("--source-tx", type=int, required=True, metavar="ID")
+    resolve_command.add_argument("--reason", required=True, metavar="TEXT")
+
     args = parser.parse_args(argv)
     if args.command == "init":
         lake_setup.init(load_stack_settings())
         return 0
     if args.command == "run":
         return run_once(checkpoint_timeout=args.checkpoint_timeout)
+    if args.command == "resolve":
+        return resolve_once(source_tx=args.source_tx, reason=args.reason)
     if args.dev_command == "lint":
         return lint()
     if args.dev_command == "test":
@@ -76,6 +88,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         stack.up(load_stack_settings())
     elif args.dev_command == "down":
         stack.down(load_stack_settings())
+    elif args.dev_command == "fault":
+        stack.fault(load_stack_settings(), args.kind)
     else:
         stack.seed(
             load_stack_settings(),
@@ -117,7 +131,34 @@ def run_once(*, checkpoint_timeout: int) -> int:
     print(f"run {result.run_id}: {result.outcome.value}, {result.transactions} source transactions")
     if result.reason:
         print(f"  {result.reason}")
+    if result.report:
+        print(f"  incident report: {result.report}")
+    for item in result.quarantined:
+        # Of a blocked run they are not in quarantine yet: the next run decides again.
+        verb = "quarantined" if result.outcome is Outcome.PUBLISHED else "would quarantine"
+        print(
+            f"  {verb} source transaction {item.transaction.source_tx_id} ({item.rejected_by}): {item.reason}"
+        )
     return 1 if result.outcome is Outcome.BLOCKED else 0
+
+
+def resolve_once(*, source_tx: int, reason: str) -> int:
+    settings = load_stack_settings()
+    catalog = connect_catalog(settings.lake)
+    try:
+        resolution = resolve(catalog, LakeNames(), settings.source, source_tx, reason)
+    except (ResolveRefused, AnotherRunIsActive) as error:
+        print(f"resolve refused: {error}")
+        return 1
+    except psycopg.OperationalError as error:
+        print(f"resolve failed: the source database: {error}")
+        return 1
+    print(f"source transaction {source_tx} is resolved; the next run moves it to quarantine. It holds:")
+    for change, count in sorted(resolution.changes.items()):
+        print(f"  {change:<20} {count}")
+    for key in resolution.business_keys:
+        print(f"  entry with business key {shown(key)}")
+    return 0
 
 
 def lint() -> int:

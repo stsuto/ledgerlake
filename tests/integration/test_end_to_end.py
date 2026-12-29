@@ -4,9 +4,6 @@ tables". Through the real commands, as a person would run them."""
 from __future__ import annotations
 
 import json
-import os
-import subprocess
-import sys
 from datetime import timedelta
 
 import pytest
@@ -15,30 +12,18 @@ from lake import stack
 from lake.applier.run_records import records, unfinished_publishes
 from lake.catalog import connect_catalog
 from lake.query import connect_lake, query
-from lake.settings import REPO_ROOT, StackSettings
+from lake.settings import StackSettings
 from lake.tables import LakeNames
 from source.connection import RUN, connect
 from tests.integration.lakes import main_snapshots, new_lake, published
 from tests.integration.pipeline import (
+    ALL_PASSED,
     assert_silver_equals_source,
+    ledgerlake,
     source_rows,
     wait_until_in_bronze,
     write_sentinel,
 )
-
-
-def ledgerlake(settings: StackSettings, *args: str, exit_code: int = 0) -> str:
-    """Run `ledgerlake <args>` in a process of its own, against the test stack."""
-    result = subprocess.run(
-        [sys.executable, "-m", "lake.cli", *args],
-        cwd=REPO_ROOT,
-        env={**os.environ, **settings.env},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == exit_code, result.stdout + result.stderr
-    return result.stdout + result.stderr
 
 
 def test_traffic_in_postgres_appears_in_published_silver(lake_stack: StackSettings) -> None:
@@ -73,7 +58,7 @@ def test_a_run_right_after_traffic_waits_for_all_of_it(lake_stack: StackSettings
     assert_silver_equals_source(lake_stack, catalog)
     record = records(catalog, names)[-1]
     assert record["state"] == "complete"
-    assert json.loads(record["check_results"]) == {"I1": [], "I8": [], "S1": [], "S2": []}
+    assert json.loads(record["check_results"]) == ALL_PASSED
     with connect(lake_stack.source, RUN) as conn:
         [newest] = conn.execute(
             "SELECT id::text, created_at FROM source_checkpoints ORDER BY created_at DESC LIMIT 1"

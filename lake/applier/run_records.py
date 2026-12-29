@@ -35,6 +35,11 @@ def records(catalog: Catalog, names: LakeNames) -> list[Record]:
     return _records(catalog.load_table(names.audit_runs))
 
 
+def complete_runs(catalog: Catalog, names: LakeNames) -> list[str]:
+    """The ids of the runs that published. Only what these runs quarantined counts."""
+    return [row["run_id"] for row in records(catalog, names) if row["state"] == COMPLETE]
+
+
 def latest_cursor(catalog: Catalog, names: LakeNames) -> int:
     """The LSN of the END marker of the last applied source transaction; 0 before the first run."""
     return _cursor(records(catalog, names))
@@ -73,6 +78,8 @@ def append_record(
     checks: Sequence[CheckResult] = (),
     checkpoint_id: str | None = None,
     checkpoint_committed_at: datetime | None = None,
+    quarantined: Sequence[int] = (),
+    degraded_accounts: Sequence[int] = (),
 ) -> Record:
     table = catalog.load_table(names.audit_runs)
     snapshots = targets or {}
@@ -86,6 +93,8 @@ def append_record(
         "entries_snapshot_id": snapshots.get(names.silver_entries),
         "lines_snapshot_id": snapshots.get(names.silver_lines),
         "check_results": json.dumps({check.check: check.offending for check in checks}, default=str),
+        "quarantined_source_txs": json.dumps(list(quarantined)),  # by this run
+        "degraded_accounts": json.dumps(list(degraded_accounts)),  # by every run so far
         "checkpoint_committed_at": checkpoint_committed_at,
     }
     return _append(table, _records(table), row)

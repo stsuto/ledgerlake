@@ -6,6 +6,7 @@ from typing import Any
 
 from pyiceberg.catalog import Catalog
 
+from lake.applier.assembly import ChangeEvent, change_event
 from lake.bronze.envelope import MARKER_TABLE
 from lake.tables import LakeNames
 
@@ -54,6 +55,15 @@ def pending_rows(
     in_range = f"source_tx_id >= {min(wanted)} AND source_tx_id <= {max(wanted)}"
     events = read(f"source_table != '{MARKER_TABLE}' AND {in_range}")
     return markers + [event for event in events if event["source_tx_id"] in wanted]
+
+
+def events_of(catalog: Catalog, names: LakeNames, source_tx_id: int) -> list[ChangeEvent]:
+    """The distinct change events of one source transaction."""
+    scan = catalog.load_table(names.bronze_events).scan(
+        f"source_table != '{MARKER_TABLE}' AND source_tx_id = {source_tx_id}", selected_fields=COLUMNS
+    )
+    events = [change_event(row) for row in scan.to_arrow().to_pylist()]
+    return list({(event.source_table, event.key, event.lsn): event for event in events}.values())
 
 
 def has_snapshot_reads(catalog: Catalog, names: LakeNames) -> bool:

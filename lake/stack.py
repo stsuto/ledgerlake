@@ -1,4 +1,4 @@
-"""`dev up`, `dev seed` and `dev down`: the compose stack, set up in the order of SPEC.md.
+"""`dev up`, `dev seed`, `dev fault` and `dev down`: the compose stack, set up in the order of SPEC.md.
 
 The order is the point. The replication slot exists before the first row is written, and
 Debezium starts only after the slot was seen to exist. Both rules prevent the same failure:
@@ -17,12 +17,15 @@ from pathlib import Path
 
 from lake import setup as lake_setup
 from lake.settings import REPO_ROOT, StackSettings
-from lake.topics import create_topics
+from lake.topics import TOPICS, create_topics
 from source.schema import setup as source_setup
+from source.seeder import faults
+from source.seeder.redelivery import redeliver
 from source.seeder.traffic import plan_traffic, run_traffic
 
 DEBEZIUM_CONFIG = REPO_ROOT / "infra" / "debezium" / "application.properties"
 DEBEZIUM_TIMEOUT_SECONDS = 180
+REDELIVERY = "redelivery"  # the fault that is injected into Kafka and not into Postgres
 # Besides the two packages: what infra/bronze-writer/Dockerfile copies, and the file itself.
 WRITER_IMAGE_FILES = ("pyproject.toml", "uv.lock", ".python-version", "infra/bronze-writer/Dockerfile")
 
@@ -67,6 +70,16 @@ def seed(
         report.outcomes.items(), key=lambda item: (item[0][0], item[0][1].value)
     ):
         print(f"  {kind:<10} {outcome.value:<18} {count}")
+
+
+def fault(settings: StackSettings, kind: str) -> None:
+    """Break something on purpose, upstream of bronze (SPEC.md, "Seeder")."""
+    if kind == REDELIVERY:
+        sent = redeliver(settings.lake.kafka_bootstrap, TOPICS)
+        print(f"dev fault: {sum(sent.values())} messages sent to Kafka a second time")
+        return
+    entry_id = faults.inject(settings.source, kind)
+    print(f"dev fault: {kind}, journal entry {entry_id}")
 
 
 def insert_first_rows(settings: StackSettings) -> None:

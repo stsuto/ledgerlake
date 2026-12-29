@@ -22,24 +22,21 @@ PORTS = ("SOURCE_DB_PORT", "KAFKA_PORT", "LAKEKEEPER_PORT", "SILO_PORT")
 
 
 @contextmanager
-def running_stack() -> Iterator[StackSettings]:
+def running_stack(name: str = "") -> Iterator[StackSettings]:
     """`dev up` before, `dev down` after. The settings carry the environment that a subprocess
-    needs to reach the same stack."""
+    needs to reach the same stack. A second stack in the same session needs a `name`."""
     folder = hashlib.sha256(str(REPO_ROOT).encode()).hexdigest()[:8]
     shard = os.environ.get("LEDGERLAKE_TEST_SHARD", "")
-    project = f"ledgerlake-test-{folder}" + (f"-{shard}" if shard else "")
+    project = "-".join(part for part in ("ledgerlake-test", folder, shard, name) if part)
     overrides = {"COMPOSE_PROJECT_NAME": project, **_free_ports()}
     with mock.patch.dict(os.environ, overrides):
         settings = load_stack_settings(ENV_EXAMPLE)
-    # For the whole session, not only while the settings are read: `run` finds the source database
-    # through the environment, and must find this stack's and never the developer's.
-    with mock.patch.dict(os.environ, settings.env):
-        stack.down(settings)  # what an interrupted test run may have left behind
-        try:
-            stack.up(settings)
-            yield settings
-        finally:
-            stack.down(settings)
+    stack.down(settings)  # what an interrupted test run may have left behind
+    try:
+        stack.up(settings)
+        yield settings
+    finally:
+        stack.down(settings)
 
 
 def _free_ports() -> dict[str, str]:
