@@ -24,7 +24,7 @@ class ContractBroken(Exception):
 
     def __init__(self, check: str, reason: str) -> None:
         super().__init__(reason)
-        self.check = check  # C1 or C2
+        self.check = check  # C1 or C2; validate.py raises it for C3 too
         self.reason = reason
 
 
