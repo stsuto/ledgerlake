@@ -2,69 +2,16 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
-from typing import Any
 
 import pytest
 
-from lake.applier.assembly import ChangeEvent, SourceTransaction, UnsupportedChange, assemble
+from lake.applier.assembly import UnsupportedChange, assemble
 from lake.applier.silver_rows import SilverRows, silver_rows
 from lake.tables import SILVER_ACCOUNTS, SILVER_ENTRIES, SILVER_LINES, arrow_table
+from tests.fixtures.images import ACCOUNT, CHECKPOINT, ENTRY, IMAGES, LINE, Image, event, transaction
 from tests.fixtures.recording import bronze_rows
-
-Image = dict[str, Any]
-
-ENTRY_ID = "11111111-1111-4111-8111-111111111111"
-ACCOUNT: Image = {
-    "id": 1,
-    "code": "BANK_CASH",
-    "merchant_id": None,
-    "currency": "EUR",
-    "normal_side": "DEBIT",
-    "allow_negative": True,
-    "balance_minor": 0,
-    "held_minor": 0,
-    "version": 0,
-    "created_at": "2026-12-28T10:24:23.258728Z",
-}
-ENTRY: Image = {
-    "id": ENTRY_ID,
-    "entry_type": "SETTLEMENT",
-    "business_key": f"settlement:{ENTRY_ID}",
-    "currency": "EUR",
-    "reverses_entry_id": None,
-    "metadata": "{}",
-    "created_at": "2026-12-28T10:25:42.792660Z",
-}
-LINE: Image = {
-    "id": 1,
-    "entry_id": ENTRY_ID,
-    "line_no": 1,
-    "account_id": 1,
-    "side": "DEBIT",
-    "amount_minor": 500,
-}
-CHECKPOINT: Image = {
-    "id": ENTRY_ID,
-    "line_count": 0,
-    "totals": "{}",
-    "balances": "{}",
-    "created_at": "2026-12-28T10:25:42.792660Z",
-}
-IMAGES = {
-    "accounts": ACCOUNT,
-    "journal_entries": ENTRY,
-    "journal_lines": LINE,
-    "source_checkpoints": CHECKPOINT,
-}
-
-
-def event(table: str, op: str, after: Image | None, *, lsn: int = 90, tx: int = 10) -> ChangeEvent:
-    return ChangeEvent(table, op, lsn, tx, key=None, before=None, after=after)
-
-
-def transaction(*events: ChangeEvent, tx: int = 10, end_lsn: int = 100) -> SourceTransaction:
-    return SourceTransaction(tx, end_lsn, events)
 
 
 def test_one_row_per_table() -> None:
@@ -174,7 +121,8 @@ def test_an_insert_without_a_row_image_is_refused() -> None:
     [("journal_lines", "amount_minor"), ("accounts", "balance_minor"), ("accounts", "held_minor")],
 )
 def test_an_amount_that_is_not_an_integer_is_refused(table: str, column: str, value: object) -> None:
-    with pytest.raises(UnsupportedChange, match=f"{column} is .*, not an integer") as refused:
+    message = re.escape(f"{column} is {value!r}: Input should be a valid integer")
+    with pytest.raises(UnsupportedChange, match=message) as refused:
         silver_rows([transaction(event(table, "c", IMAGES[table] | {column: value}))])
     assert refused.value.source_tx_id == 10
 
@@ -187,5 +135,5 @@ def test_a_time_that_is_not_an_iso_time_with_a_zone_is_refused(value: object) ->
 
 def test_a_missing_column_is_refused() -> None:
     image = {column: value for column, value in LINE.items() if column != "side"}
-    with pytest.raises(UnsupportedChange, match="KeyError\\('side'\\)"):
+    with pytest.raises(UnsupportedChange, match="side is missing"):
         silver_rows([transaction(event("journal_lines", "c", image))])
