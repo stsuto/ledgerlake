@@ -1,8 +1,8 @@
 # Ledger-to-lakehouse: project spec
 
-Spec version 0.10 · 2026-12-29 · this file is the source of truth for the repo
+Spec version 0.11 · 2026-12-29 · this file is the source of truth for the repo
 
-Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. Version 0.7 adds the command `ledgerlake query`, from `docs/checkins/M2-answers.md`. Version 0.8 fills gaps that milestone 3a found: which unfinished publish a run recovers, how a publish is closed exactly once, where C5 runs and what it covers, and that every run applies at least its own checkpoint. Version 0.9 fills gaps that milestone 3b found: C4 runs before the row contracts and before anything is written, how a changed row counts in a quarantined transaction, what `resolve` refuses, which failures it can clear, and the command `dev fault`. No acceptance criterion changed in any of the four. Version 0.10 adds the option `--yes` to `resolve`, from `docs/checkins/M3b-answers.md`.
+Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. Version 0.7 adds the command `ledgerlake query`, from `docs/checkins/M2-answers.md`. Version 0.8 fills gaps that milestone 3a found: which unfinished publish a run recovers, how a publish is closed exactly once, where C5 runs and what it covers, and that every run applies at least its own checkpoint. Version 0.9 fills gaps that milestone 3b found: C4 runs before the row contracts and before anything is written, how a changed row counts in a quarantined transaction, what `resolve` refuses, which failures it can clear, and the command `dev fault`. No acceptance criterion changed in any of the four. Version 0.10 adds the option `--yes` to `resolve`, from `docs/checkins/M3b-answers.md`. Version 0.11 fills gaps that milestone 4 found: `ledgerlake query` cannot write, what `resolve` shows, and how the demo is played and checked. No acceptance criterion changed.
 
 ## Summary and goals
 
@@ -69,6 +69,8 @@ Redpanda and MinIO, named in spec 0.1, were replaced for the reasons in findings
 
 PyIceberg owns every write to Iceberg. DuckDB’s [`MERGE INTO` on Iceberg](https://duckdb.org/docs/2.0/core_extensions/iceberg/writing_to_iceberg.html) is not used; it is merge-on-read only and its docs show no branch syntax.
 
+`ledgerlake query` attaches the catalog read-only. DuckDB’s extension can otherwise insert, update and delete, and that would be a write to a silver table’s `main` outside the publish step.
+
 The audit reads a branch through a PyIceberg scan by snapshot id and hands the result to DuckDB as Arrow. The spike showed that DuckDB can also read a branch-only snapshot through the catalog, but the scan keeps the gate independent of DuckDB’s `iceberg` extension. That extension is needed only to read published tables through the catalog, and it has no version that can be requested. It is pinned by checksum instead:
 
 - The SHA-256 checksums of the `iceberg`, `httpfs` and `avro` extension files are committed per platform under `infra/`.
@@ -89,9 +91,9 @@ The code splits into four Python packages in one repo: `source` (the schema and 
 | `uv run ledgerlake dev lint` | Runs ruff and mypy |
 | `uv run ledgerlake init` | Creates the lake tables |
 | `uv run ledgerlake run` | One applier and audit run |
-| `uv run ledgerlake resolve` | Clears a blocked source transaction. From milestone 4 on, it only shows the transaction unless `--yes` is given |
+| `uv run ledgerlake resolve` | Shows a source transaction that blocks every run. With `--yes`, clears it |
 | `uv run ledgerlake migrate` | Applies an additive schema change to silver. Built in milestone 5 |
-| `uv run ledgerlake query` | Runs one SQL query on the published tables and prints the result. Built in milestone 4; until then `python -m lake.query` does it |
+| `uv run ledgerlake query` | Runs one SQL query on the published tables and prints the result. It cannot write. `python -m lake.query`, which the incident reports use, is the same |
 
 `dev up` does the following, and skips a step whose result already exists, so it can be run again after a stop:
 
@@ -316,7 +318,7 @@ A reader that needs a consistent view across tables reads the snapshot ids from 
 A blocked source transaction stays in bronze, which is never rewritten. Every later run reads it again and blocks again until a person clears it:
 
 ```text
-uv run ledgerlake resolve --source-tx <id> --reason <text>
+uv run ledgerlake resolve --source-tx <id> --reason <text> --yes
 ```
 
 The command appends to `ops.resolutions`. Later runs move resolved transactions to quarantine instead of applying them.
@@ -324,7 +326,7 @@ The command appends to `ops.resolutions`. Later runs move resolved transactions 
 - It refuses a transaction id that has no END marker in bronze above the cursor, so a mistyped id cannot quarantine some later transaction. The resolution stores the marker’s `lsn` next to the id, because Postgres uses its transaction ids again after 2^32 transactions.
 - It holds the run’s advisory lock while it looks and writes, so no run can move the cursor in between. If a run is active, it refuses.
 - It refuses while a publish is unfinished: that publish may hold the transaction. The next `ledgerlake run` finishes it.
-- Built in milestone 4: without `--yes` it shows what the transaction holds, writes nothing, and names the command that would. With `--yes` it writes. A resolution cannot be taken back, and a mistyped id can be the id of another transaction that is waiting. The command in the incident report comes without `--yes`, so that a person sees the transaction first. Until then the command writes at once.
+- Without `--yes` it shows what the transaction holds, with its amounts and balances, writes nothing, and names the command that would. It refuses in the same cases as with `--yes`. A resolution cannot be taken back, and a mistyped id can be the id of another transaction that is waiting. The command in the incident report comes without `--yes`, so that a person sees the transaction first.
 
 The incident report says for each failed check whether `resolve` can clear it, and names the source transactions to resolve:
 
@@ -365,7 +367,7 @@ A run that is blocked by a failed check writes an incident report, before its ru
 
 An Iceberg schema belongs to the table, not to a branch, so a new column is visible on `main` at once. Schema changes to silver are therefore additive and nullable, and are made by a separate `ledgerlake migrate` step, which changes the table’s schema without changing any published row. `init` and `migrate` are the only two writes to a silver table’s `main` outside publish, and neither changes a published row.
 
-Silver supports time travel by snapshot. Rollback is not offered: rolling a table back would leave the cursor pointing past the removed rows, and it would be a write to `main` outside publish.
+Silver supports time travel by snapshot: `SELECT ... FROM silver.journal_lines AT (VERSION => <snapshot id>)`, with an id from the run record. Rollback is not offered: rolling a table back would leave the cursor pointing past the removed rows, and it would be a write to `main` outside publish.
 
 ## Invariants and contracts
 
@@ -417,6 +419,11 @@ The demo is nine scripted failures, each with an automated test that asserts the
 | 9 | Illegal delete in the source | The delete fault | Run blocked on C4; delete not applied to silver | Later |
 
 `uv run ledgerlake dev demo` starts the stack, seeds traffic, then plays scenarios 1 to 5 in order, with `resolve` between 3 and 4, and prints what happened after each. It must finish in a few minutes on a laptop.
+
+- Its steps are the commands of this spec, printed as a person would type them, with their real output. The two that have no command are named in words: stopping the writer at its crash point, and starting it again.
+- After each scenario it compares the state of Postgres and the lake with the expected result above. At the first difference it stops and exits non-zero, so it cannot tell a success that did not happen.
+- It leaves the stack running, so that its results can be looked at. `dev down` removes it.
+- It can be played again on the same stack. If a source transaction is already blocked when it starts, its first run is blocked too, and it says so and stops.
 
 ## Repo layout and conventions
 
