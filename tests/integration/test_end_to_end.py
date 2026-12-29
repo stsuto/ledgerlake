@@ -137,7 +137,8 @@ def test_a_query_cannot_change_a_published_table(lake_stack: StackSettings, sql:
 
 
 def test_the_attached_catalog_is_read_only(lake_stack: StackSettings) -> None:
-    """The second barrier, for whatever gets past the first one, which lets only a SELECT through."""
+    """The second barrier, for what gets past the first one, such as an UPDATE inside a WITH."""
+    ledgerlake(lake_stack, "run")  # DuckDB cannot read a table that never had a row
     with connect_lake(lake_stack.lake) as conn, pytest.raises(duckdb.Error, match="read-only"):
         conn.execute("UPDATE silver.accounts SET balance_minor = 0")
 

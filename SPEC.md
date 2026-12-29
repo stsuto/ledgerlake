@@ -69,7 +69,7 @@ Redpanda and MinIO, named in spec 0.1, were replaced for the reasons in findings
 
 PyIceberg owns every write to Iceberg. DuckDB’s [`MERGE INTO` on Iceberg](https://duckdb.org/docs/2.0/core_extensions/iceberg/writing_to_iceberg.html) is not used; it is merge-on-read only and its docs show no branch syntax.
 
-`ledgerlake query` attaches the catalog read-only and runs one `SELECT`, nothing else. DuckDB’s extension can otherwise insert, update and delete, and that would be a write to a silver table’s `main` outside the publish step. The read-only attachment alone is not enough: a second statement could attach the catalog again without it.
+`ledgerlake query` attaches the catalog read-only and runs one `SELECT`, which may call only the table functions on a short list. DuckDB’s extension can otherwise insert, update and delete, and that would be a write to a silver table’s `main` outside the publish step. The read-only attachment alone is not enough: a second statement could attach the catalog again without it, and one table function, `iceberg_rewrite_data_files`, commits in spite of it.
 
 The audit reads a branch through a PyIceberg scan by snapshot id and hands the result to DuckDB as Arrow. The spike showed that DuckDB can also read a branch-only snapshot through the catalog, but the scan keeps the gate independent of DuckDB’s `iceberg` extension. That extension is needed only to read published tables through the catalog, and it has no version that can be requested. It is pinned by checksum instead:
 

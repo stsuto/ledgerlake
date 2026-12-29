@@ -9,13 +9,20 @@ they show what a run has published and nothing that is still on a branch.
 from __future__ import annotations
 
 import io
+import json
 import sys
+from collections.abc import Iterator
+from typing import Any
 
 import duckdb
 
 from lake.catalog import WAREHOUSE
 from lake.duckdb_extensions import connect_duckdb, load
 from lake.settings import LakeSettings, load_lake_settings
+
+# The table functions that a query may call: known to read, and nothing else. A list of those that
+# write would miss the next one.
+READING_FUNCTIONS = {"generate_series", "iceberg_snapshots", "json_each", "json_tree", "range", "unnest"}
 
 
 def connect_lake(settings: LakeSettings) -> duckdb.DuckDBPyConnection:
@@ -35,11 +42,7 @@ def connect_lake(settings: LakeSettings) -> duckdb.DuckDBPyConnection:
 
 def query(conn: duckdb.DuckDBPyConnection, sql: str) -> str:
     """The result of one SELECT, as text."""
-    # DuckDB's own parser says what each statement is. READ_ONLY protects one attachment; without this,
-    # a command could hold a second ATTACH of the same catalog, and then an UPDATE through that.
-    kinds = [statement.type for statement in conn.extract_statements(sql)]
-    if kinds != [duckdb.StatementType.SELECT]:
-        raise SystemExit("query is read-only: it runs one SELECT, and nothing else")
+    require_only_reading(conn, sql)
     try:
         return str(conn.sql(sql))
     except duckdb.InvalidInputException as error:
@@ -51,6 +54,34 @@ def query(conn: duckdb.DuckDBPyConnection, sql: str) -> str:
             "DuckDB cannot read an Iceberg table that never had a row, and a table in this query is one. "
             "Publish something first: `uv run ledgerlake dev seed`, then `uv run ledgerlake run`."
         ) from error
+
+
+def require_only_reading(conn: duckdb.DuckDBPyConnection, sql: str) -> None:
+    """Refuse what READ_ONLY does not stop. DuckDB's own parser says what is in the text."""
+    # READ_ONLY protects one attachment. A command with several statements could attach the same
+    # catalog again without it, and then UPDATE through that.
+    kinds = [statement.type for statement in conn.extract_statements(sql)]
+    if kinds != [duckdb.StatementType.SELECT]:
+        raise SystemExit("query is read-only: it runs one SELECT, and nothing else")
+    # A SELECT can call a table function, and some of them commit: `iceberg_rewrite_data_files` moves
+    # `main` in spite of READ_ONLY. On bronze, that would stop the writer for good.
+    [tree] = conn.execute("SELECT json_serialize_sql($1::VARCHAR)", [sql]).fetchone() or ("{}",)
+    parsed = json.loads(tree)
+    if parsed.get("error", True):
+        raise SystemExit("query is read-only: DuckDB cannot say what is in this SELECT")
+    if unknown := sorted(set(_table_functions(parsed)) - READING_FUNCTIONS):
+        raise SystemExit(f"query is read-only: it does not call {', '.join(unknown)}")
+
+
+def _table_functions(node: Any) -> Iterator[str]:
+    """The name of every table function in the parsed statement, however deep it stands."""
+    if isinstance(node, dict):
+        if node.get("type") == "TABLE_FUNCTION":
+            yield node["function"]["function_name"]
+        node = list(node.values())
+    if isinstance(node, list):
+        for child in node:
+            yield from _table_functions(child)
 
 
 def print_query(settings: LakeSettings, sql: str) -> int:
