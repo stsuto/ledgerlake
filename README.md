@@ -93,7 +93,7 @@ Each of these tests fails without the behaviour it names.
 | A stale run cannot replace what a newer one published | An advisory lock, an ancestor check, and the catalog's own check of `main` | `test_a_stale_run_cannot_replace_what_another_run_published` |
 | Silver is compared with Postgres at one exact point, without a grace period | Each run writes a checkpoint row under table locks, and the row travels through change capture like any other | `test_a_checkpoint_waits_for_a_writer_and_then_includes_its_rows`, `test_s1_still_finds_a_line_that_is_missing_besides_the_quarantine` |
 
-Fifteen checks stand between a batch and its readers: five on contracts, eight on the ledger's own rules and two against the source. [SPEC.md](SPEC.md) lists them, and each one is a SQL file in [lake/audit/checks](lake/audit/checks) or a Pydantic model in [contracts.py](lake/applier/contracts.py).
+Fifteen checks stand between a batch and its readers: five on contracts, eight on the ledger's own rules and two against the source. [SPEC.md](SPEC.md) lists them, and almost each one is a SQL file in [lake/audit/checks](lake/audit/checks). The three on single rows are in Python: C1 and C2 as Pydantic models in [contracts.py](lake/applier/contracts.py), C3 in [validate.py](lake/applier/validate.py).
 
 ## Known limits
 

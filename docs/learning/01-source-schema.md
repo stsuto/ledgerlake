@@ -23,7 +23,7 @@ The schema is a set of numbered SQL files in [source/schema/](../../source/schem
 
 **Constraints.** Amounts are above zero. `business_key` is unique, so one business event is posted once. `reverses_entry_id` is unique, so an entry is reversed at most once. A merchant account's available balance cannot go below zero.
 
-**Roles.** Each program connects as a role that may do only its own work: `ledger_owner` owns the tables, `ledger_app` is the seeder, `ledger_cdc` is Debezium, `ledger_run` is a run. The grants are in [004_ledgerlake.sql](../../source/schema/004_ledgerlake.sql).
+**Roles.** Each program connects as a role that may do only its own work: `ledger_owner` owns the tables, `ledger_app` is the seeder, `ledger_cdc` is Debezium, `ledger_run` is a run. Most grants are in [004_ledgerlake.sql](../../source/schema/004_ledgerlake.sql). The one that lets the seeder update the three counters, and nothing else, is in [003_ledger.sql](../../source/schema/003_ledger.sql).
 
 **Full row images.** The same file sets `REPLICA IDENTITY FULL` on the four tables. This tells Postgres to write the whole old row to its log when a row is updated or deleted. The lake needs the old row to see which columns changed (check C4) and by how much a balance moved (check I7).
 

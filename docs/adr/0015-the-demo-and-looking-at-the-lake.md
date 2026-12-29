@@ -21,8 +21,9 @@ Date: 2026-12-29. Status: accepted for milestone 4; the owner reviews it with th
 
 **What keeps `query` from writing**
 
-- **A. Read the SQL and refuse what is not a SELECT.** SQL has many ways to write.
+- **A. Refuse what is not a SELECT.** With our own reading of SQL, there is always one more way to write. DuckDB's parser can say what a statement is.
 - **B. Attach the catalog read-only.**
+- **C. Both.**
 
 **A badge for each job.** GitHub has one badge for a workflow, not for a job.
 
@@ -37,13 +38,14 @@ Date: 2026-12-29. Status: accepted for milestone 4; the owner reviews it with th
 
 ## 3. Decision
 
-**C, B, B, B and C.**
+**C, B, C, B and C.**
 
 - `lake/demo.py` has one function per scenario. `command()` runs `python -m lake.cli` and prints `> uv run ledgerlake ...` above the output. Two steps have no command, and the demo says so in words: stopping the writer at its crash point, and starting it again.
+- What it checks in scenario 5 are the numbers that the two commands printed. The first version compared numbers that it read for itself. The verifier broke time travel in `query`, and the demo showed the same table twice and said that all was well.
 - `expect()` prints `ok:` and the fact, or raises `DemoStopped`. The command then exits with 1.
 - The demo waits for change capture in the way a run does: it writes a checkpoint and waits until that is in bronze. No step sleeps for a fixed time.
 - Scenario 5 compares the balances of an earlier snapshot with the ones in that run's checkpoint row in Postgres. That is what the source said then, and nobody has to remember it.
-- **`ledgerlake query` attaches the catalog with `READ_ONLY`.** Before this, DuckDB 2.0.1 ran `UPDATE silver.accounts ...` through the catalog and moved `main`, with no run and no audit. `lake/query.py` had that gap since milestone 2.
+- **`ledgerlake query` attaches the catalog with `READ_ONLY`, and runs one `SELECT` and nothing else.** The first version had only the attachment. The verifier wrote through a second one, made by the same command: `ATTACH ...; UPDATE ...`. Before both, DuckDB 2.0.1 ran `UPDATE silver.accounts ...` through the catalog and moved `main`, with no run and no audit. `lake/query.py` had that gap since milestone 2.
 - `python -m lake.query` stays, because the commands in the incident reports use it. Both call the same function.
 - `ledgerlake` always writes UTF-8. On Windows, a redirected output has the ANSI code page, which has no table borders, and `resolve` failed on its first redirected run.
 - `docs/demo/record.py` records `docs/demo/demo.txt` and draws the GIF from it. The text is committed next to the GIF, so that a reader can see what was left out.
@@ -52,7 +54,9 @@ Date: 2026-12-29. Status: accepted for milestone 4; the owner reviews it with th
 
 - The demo leaves the stack running and its data in it. `dev down` removes both.
 - It can be played again on the same stack, and each time puts two more source transactions into quarantine. On a stack with a blocked source transaction it stops at its first run and says what to do.
-- `READ_ONLY` protects against a mistake and not against intent: the catalog has no authentication, and anyone on this machine can attach it again without the option.
+- A query can no longer write a file with `COPY`. Redirecting the output does it.
+- This protects the command and not the catalog, which has no authentication: any other program on this machine can write to it.
+- Each time the demo is played, the topics and bronze grow four-fold, because scenario 1 sends everything again, twice. After about five times it takes too long to be useful; `dev down` starts afresh.
 - Harder: what the demo expects is written a second time, beside the tests. The tests look closer; they compare rows and not only keys.
 - Harder: the GIF does not change by itself when the output does. It has to be recorded again.
 
@@ -60,8 +64,12 @@ Date: 2026-12-29. Status: accepted for milestone 4; the owner reviews it with th
 
 | Change | Test that fails |
 | --- | --- |
-| Attach the catalog without `READ_ONLY` | `tests/integration/test_end_to_end.py`: `test_a_query_cannot_change_a_published_table`, all four statements |
-| Go on after a scenario that did not go as expected | `tests/integration/test_demo.py`: `test_the_demo_stops_when_something_is_not_as_expected` |
+| Attach the catalog without `READ_ONLY` | `tests/integration/test_end_to_end.py`: `test_the_attached_catalog_is_read_only` |
+| Run more than one statement, or other statements | `tests/verification/test_m4_query_cannot_write.py` |
+| Go on when a command exits with another code than expected | `tests/integration/test_demo.py`: `test_the_demo_stops_when_something_is_not_as_expected` |
+| Go on when a comparison fails | `tests/verification/test_m4_the_demo_stops_at_a_difference.py` |
+| Check other numbers than those on the screen in scenario 5 | `tests/verification/test_m4_the_demo_looks_at_the_past_it_shows.py` |
+| Send more than 100,000 messages again without waiting | `tests/integration/test_bronze_writer.py`: `test_a_long_topic_can_be_sent_again` |
 | Leave a scenario out | `test_the_demo_plays_the_five_scenarios` |
 | Read the lines of now and not of the snapshot | `tests/scenarios/test_05_query_the_past.py` |
 | Name a file, a test or a command in the README that does not exist | `tests/unit/test_docs.py` |
