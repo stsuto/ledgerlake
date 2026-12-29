@@ -126,6 +126,11 @@ def test_a_before_image_that_holds_only_the_key_fails() -> None:
     ]
 
 
+def test_a_column_that_is_missing_from_the_new_image_counts_as_changed() -> None:
+    image = {column: value for column, value in ACCOUNT.items() if column != "code"}
+    assert problems(account_update(ACCOUNT, image)) == ["changed code"]
+
+
 def test_the_illegal_changes_of_several_transactions_are_all_named() -> None:
     result = check_changes(
         [
