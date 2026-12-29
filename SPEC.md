@@ -1,8 +1,8 @@
 # Ledger-to-lakehouse: project spec
 
-Spec version 0.8 · 2026-12-28 · this file is the source of truth for the repo
+Spec version 0.9 · 2026-12-29 · this file is the source of truth for the repo
 
-Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. Version 0.7 adds the command `ledgerlake query`, from `docs/checkins/M2-answers.md`. Version 0.8 fills gaps that milestone 3a found: which unfinished publish a run recovers, how a publish is closed exactly once, where C5 runs and what it covers, and that every run applies at least its own checkpoint. No acceptance criterion changed in any of the three.
+Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. Version 0.7 adds the command `ledgerlake query`, from `docs/checkins/M2-answers.md`. Version 0.8 fills gaps that milestone 3a found: which unfinished publish a run recovers, how a publish is closed exactly once, where C5 runs and what it covers, and that every run applies at least its own checkpoint. Version 0.9 fills gaps that milestone 3b found: C4 runs before the row contracts and before anything is written, how a changed row counts in a quarantined transaction, what `resolve` refuses, which failures it can clear, and the command `dev fault`. No acceptance criterion changed in any of the four.
 
 ## Summary and goals
 
@@ -82,6 +82,7 @@ The code splits into four Python packages in one repo: `source` (the schema and 
 | --- | --- |
 | `uv run ledgerlake dev up` | Starts the stack and sets it up in the order given below |
 | `uv run ledgerlake dev seed` | Writes traffic to the source |
+| `uv run ledgerlake dev fault` | Writes one of the faults under "Seeder" to the source, or sends messages to Kafka again |
 | `uv run ledgerlake dev down` | Stops the stack and deletes all its volumes together |
 | `uv run ledgerlake dev demo` | Starts the stack, seeds traffic and plays the MVP scenarios |
 | `uv run ledgerlake dev test` | Runs every test layer. `--fast` leaves out the two compose-backed layers and every other test that needs the stack |
@@ -272,14 +273,18 @@ One run of `ledgerlake run`:
 3. **Read.** The run’s cursor is a single number: the `lsn` of the END marker of the last applied source transaction, taken from the latest `complete` run record. Take the END markers with a higher `lsn`, in that order, up to and including the checkpoint’s.
 4. **Assemble.** A source transaction is complete when bronze holds as many distinct (table, primary key, LSN) events for its transaction id as its END marker counts. Apply the longest unbroken sequence of complete transactions from the cursor and stop at the first incomplete one. Source transactions are therefore applied whole and in commit order, and a marker that arrives twice is skipped because its `lsn` is not above the cursor.
 5. **Deduplicate.** Drop repeated events by source table, primary key and LSN. For `accounts`, keep only the newest image per primary key, because an upsert rejects two rows with one key. Checks on individual changes read the full event list.
-6. **Validate rows.** Parse each row image against its Pydantic contract and run C1 to C3, in commit order. If any row of a source transaction fails, the whole source transaction goes to `quarantine.rejected_events` with the run id and a reason, and none of its events is applied. Source transactions cleared with `resolve` are quarantined in the same way.
+6. **Validate rows.** In this order:
+   - Set aside the source transactions cleared with `resolve`.
+   - Run C4 on the rest. If it fails, the run is blocked here: silver has no way to hold such a change, so nothing is written. C4 comes before the row contracts, because an illegal change must not disappear into quarantine behind a malformed row of the same source transaction.
+   - Parse each row image against its Pydantic contract and run C1 to C3, in commit order. If any row of a source transaction fails, the whole source transaction is quarantined and none of its events is applied.
+   - Write the events of every quarantined and every resolved source transaction to `quarantine.rejected_events`, with the run id and a reason.
 7. **Write.** Create a branch `audit_<run_id>` on each silver table from the head of `main`. Append entries and lines; upsert accounts. The run never writes to a branch it did not just create: PyIceberg starts a parentless snapshot for a missing branch, and publishing that would replace the table.
-8. **Audit.** Run C4 and I7 against the run’s events, and every other invariant and source-consistency check against the branch snapshots, with DuckDB.
+8. **Audit.** Run I7 against the run’s events, and every other invariant and source-consistency check against the branch snapshots, with DuckDB. Every check runs, also when an earlier one has failed.
 9. **Publish or block.** On a pass, publish as described below. On a fail, keep the branches for inspection, write an incident report, append a run record in state `blocked`, and exit non-zero.
 
 A run always has something to apply, if only its own checkpoint. When nothing else changed, the three tables keep their snapshots, the checks still compare them with the source, and the cursor moves past the checkpoint. That comparison is how a run notices that changes were lost on the way.
 
-Until the C checks exist (milestone 3b), a run blocks when it meets a change it cannot apply: a delete or a truncate, an update of a journal table, or a snapshot-read event. It never skips one silently.
+A snapshot-read event in bronze blocks the run too. It belongs to no source transaction, so no check can name one and `resolve` cannot clear it: capture itself is set up wrongly.
 
 Silver tables are `silver.accounts`, `silver.journal_entries` and `silver.journal_lines`.
 
@@ -314,15 +319,27 @@ A blocked source transaction stays in bronze, which is never rewritten. Every la
 uv run ledgerlake resolve --source-tx <id> --reason <text>
 ```
 
-The command appends to `ops.resolutions`. Later runs move resolved transactions to quarantine instead of applying them. The command refuses a transaction id that is not in bronze above the cursor, so a mistyped id cannot quarantine some later transaction.
+The command appends to `ops.resolutions`. Later runs move resolved transactions to quarantine instead of applying them.
 
-The incident report says for each failed check whether `resolve` can clear it. A failure of S1 or S2 with no failing C or I check is a fault in the pipeline, not in the data, and `resolve` does not apply.
+- It refuses a transaction id that has no END marker in bronze above the cursor, so a mistyped id cannot quarantine some later transaction. The resolution stores the marker’s `lsn` next to the id, because Postgres uses its transaction ids again after 2^32 transactions.
+- It holds the run’s advisory lock while it looks and writes, so no run can move the cursor in between. If a run is active, it refuses.
+- It refuses while a publish is unfinished: that publish may hold the transaction. The next `ledgerlake run` finishes it.
+
+The incident report says for each failed check whether `resolve` can clear it, and names the source transactions to resolve:
+
+| Failed check | Can `resolve` clear it? |
+| --- | --- |
+| C4 | Yes, except for a truncate: it has no row images, so nothing says what it removed |
+| C5 | No. The source schema has to be put back, or the contract changed |
+| I1 to I7 | Yes, if the offending rows come from source transactions of this run |
+| I8 | No. The source enforces its primary keys, so a repeated key means that the pipeline applied a row twice |
+| S1, S2 | Only together with a failing C or I check that `resolve` can clear. A failure of S1 or S2 with no failing C or I check is a fault in the pipeline, not in the data, and `resolve` does not apply |
 
 A quarantined source transaction is in Postgres but not in silver, so the checks account for it:
 
 - The **quarantined set** of a run is every source transaction quarantined by an earlier `complete` run, plus those quarantined by this run. Rows in `quarantine.rejected_events` from runs that did not complete are ignored.
-- S1 expects silver to equal the checkpoint minus the net effect of that set: an inserted line counts plus one and its amount, a deleted line minus one and its amount.
-- I5 and S2 skip the accounts that the set touches and report those accounts as degraded.
+- S1 expects silver to equal the checkpoint minus the net effect of that set: an inserted line counts plus one and its amount, a deleted line minus one and its amount. A changed line counts as both, its old image deleted and its new one inserted.
+- I5 and S2 skip the accounts that the set touches, through a line or through the account’s own row. The run record names those accounts as degraded.
 
 A degraded account stays degraded. Clearing it means rebuilding silver from bronze, which is out of scope for the MVP.
 
@@ -343,7 +360,7 @@ A run that dies after writing its checkpoint leaves a row that the next run pass
 
 ### Incident reports, schema changes and time travel
 
-The incident report is a Markdown file and a JSON file under `reports/incidents/`. It names the failed checks, the offending keys and source transactions, the branch and snapshot ids to inspect, and the DuckDB query that reproduces each failure. The branches are dropped when the next run starts; the snapshots stay readable by id.
+A run that is blocked by a failed check writes an incident report, before its run record. A run that is blocked for another reason, such as a lost lock, only records the reason. The report is a Markdown file and a JSON file under `reports/incidents/`. It names the failed checks, the offending keys and source transactions, the branch and snapshot ids to inspect, and the DuckDB query that reproduces each failure. For C5, which runs in Postgres, the query is one for Postgres. The branches are dropped when the next run starts; the snapshots stay readable by id.
 
 An Iceberg schema belongs to the table, not to a branch, so a new column is visible on `main` at once. Schema changes to silver are therefore additive and nullable, and are made by a separate `ledgerlake migrate` step, which changes the table’s schema without changing any published row. `init` and `migrate` are the only two writes to a silver table’s `main` outside publish, and neither changes a published row.
 
@@ -373,8 +390,9 @@ The gate runs fifteen checks in three groups: row contracts (C), ledger invarian
 
 Notes on single checks:
 
-- **C3** is judged in commit order. A reversal of a quarantined entry is therefore quarantined too, instead of blocking the run (F32).
-- **C4** fails an account update without a `before` image, so a lost `REPLICA IDENTITY FULL` is noticed.
+- **C1** and **C2** look at the same rows: C2 is the value of `amount_minor`, `side` and `currency`, C1 is everything else, a missing column included.
+- **C3** is judged in commit order. A reversal of a quarantined entry is therefore quarantined too, instead of blocking the run (F32). Inside one source transaction the order of the rows does not matter. An entry of type `REVERSAL` that names no entry fails, and so does an entry that reverses itself.
+- **C4** fails an account update without a `before` image, so a lost `REPLICA IDENTITY FULL` is noticed. It names every operation that is not an insert or an account update, on all four captured tables.
 - **I7** compares `after` minus `before` with the lines, per source transaction. An account with lines and no update counts as a change of zero. Because it never looks at history, it names the source transaction to resolve and needs no exception for degraded accounts (F22).
 - **I8** exists because a balanced entry applied twice is still balanced: without it, a duplicate would pass I1, I2 and I6 (F5).
 - **S2** tests both that the lines arrived and that the account images arrived.
