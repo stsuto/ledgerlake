@@ -329,17 +329,17 @@ The incident report says for each failed check whether `resolve` can clear it, a
 
 | Failed check | Can `resolve` clear it? |
 | --- | --- |
-| C4 | Yes, except for a truncate: it has no row images, so nothing says what it removed |
+| C4 | Yes, with two exceptions, which S1 could not account for afterwards: a truncate, because it has no row images, and a journal entry that was deleted without its lines or whose currency was changed |
 | C5 | No. The source schema has to be put back, or the contract changed |
-| I1 to I7 | Yes, if the offending rows come from source transactions of this run |
-| I8 | No. The source enforces its primary keys, so a repeated key means that the pipeline applied a row twice |
+| I1 to I7 | Yes, if the offending rows come from source transactions of this run, and I8 has passed |
+| I8 | No, and then no other check either. The source enforces its primary keys, so a repeated key means that the pipeline applied a row twice |
 | S1, S2 | Only together with a failing C or I check that `resolve` can clear. A failure of S1 or S2 with no failing C or I check is a fault in the pipeline, not in the data, and `resolve` does not apply |
 
 A quarantined source transaction is in Postgres but not in silver, so the checks account for it:
 
 - The **quarantined set** of a run is every source transaction quarantined by an earlier `complete` run, plus those quarantined by this run. Rows in `quarantine.rejected_events` from runs that did not complete are ignored.
 - S1 expects silver to equal the checkpoint minus the net effect of that set: an inserted line counts plus one and its amount, a deleted line minus one and its amount. A changed line counts as both, its old image deleted and its new one inserted.
-- I5 and S2 skip the accounts that the set touches, through a line or through the account’s own row. The run record names those accounts as degraded.
+- I5 and S2 skip the accounts that the set touches, through a line or through the account’s own row. The run record names those accounts as degraded. One thing S2 still asks of them: an account that the source has and silver lacks fails S2, unless its opening is in quarantine. Otherwise change capture has lost the opening, and the entries on the account, which fail C3, would hide that.
 
 A degraded account stays degraded. Clearing it means rebuilding silver from bronze, which is out of scope for the MVP.
 
