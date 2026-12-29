@@ -74,9 +74,9 @@ def failed(check: str, *rows: Row) -> CheckResult:
 def find(
     *checks: CheckResult,
     transactions: list[SourceTransaction] = TRANSACTIONS,
-    published_lines: dict[str, set[int]] | None = None,
+    still_in_source: dict[str, str | None] | None = None,
 ) -> dict[str, Finding]:
-    return {finding.check: finding for finding in explain(checks, transactions, published_lines or {})}
+    return {finding.check: finding for finding in explain(checks, transactions, still_in_source or {})}
 
 
 @pytest.mark.parametrize(
@@ -196,26 +196,27 @@ def test_c4_survives_a_row_image_that_no_contract_has_judged() -> None:
 
 
 ENTRY = {"id": "a", "currency": "EUR", "metadata": "{}"}
+IN_USD = ENTRY | {"currency": "USD"}
 ENTRIES = "journal_entries"
 
 
 @pytest.mark.parametrize(
-    ("changes", "can_resolve", "reason"),
+    ("changes", "still_in_source", "reason"),
     [
-        ([change(3, "d", ENTRIES, ENTRY)], NO, "not all of its lines"),
-        ([change(3, "d", ENTRIES, ENTRY), change(3, "d", before={"id": 1, "entry_id": "b"})], NO, "not all"),
-        ([change(3, "d", ENTRIES, ENTRY), change(3, "d", before={"id": 1, "entry_id": "a"})], YES, ""),
-        ([change(3, "u", ENTRIES, ENTRY, **(ENTRY | {"currency": "USD"}))], NO, "changes the currency"),
-        ([change(3, "u", ENTRIES, ENTRY, **(ENTRY | {"metadata": "1"}))], YES, ""),
-        ([change(3, "u", before={"id": 1, "amount_minor": 5}, id=1, amount_minor=6)], YES, ""),
-        ([change(3, "d", "accounts", {"id": 1, "currency": "EUR"})], YES, ""),
-        ([change(3, "u", "accounts", {"id": 1, "currency": "EUR"}, id=1, currency="USD")], YES, ""),
+        ([change(3, "d", ENTRIES, ENTRY)], {"a": None}, "not all of its lines"),
+        ([change(3, "d", ENTRIES, ENTRY)], {}, ""),
+        ([change(3, "u", ENTRIES, ENTRY, **IN_USD)], {"a": "USD"}, "from EUR to USD"),
+        ([change(3, "u", ENTRIES, ENTRY, **IN_USD)], {}, ""),
+        ([change(3, "u", ENTRIES, ENTRY, **(ENTRY | {"metadata": "1"}))], {"a": "EUR"}, ""),
+        ([change(3, "u", before={"id": 1, "amount_minor": 5}, id=1, amount_minor=6)], {}, ""),
+        ([change(3, "d", "accounts", {"id": 1, "currency": "EUR"})], {}, ""),
+        ([change(3, "u", "accounts", {"id": 1, "currency": "EUR"}, id=1, currency="USD")], {}, ""),
     ],
     ids=[
-        "entry deleted without its lines",
-        "entry deleted with the lines of another",
-        "entry deleted with its lines",
+        "entry deleted and a line of it left",
+        "entry deleted with all its lines",
         "currency of an entry changed",
+        "currency of an entry changed that has no line any more",
         "something else of an entry changed",
         "line changed",
         "account deleted",
@@ -223,62 +224,27 @@ ENTRIES = "journal_entries"
     ],
 )
 def test_c4_cannot_be_cleared_if_s1_could_not_account_for_the_change(
-    changes: list[ChangeEvent], can_resolve: CanResolve, reason: str
+    changes: list[ChangeEvent], still_in_source: dict[str, str | None], reason: str
 ) -> None:
-    transactions = [transaction(*changes)]
-    finding = find(failed("C4", {"source_tx_id": 3}), transactions=transactions)["C4"]
-    assert finding.can_resolve is can_resolve
-    assert finding.to_resolve == ([3] if can_resolve is YES else [])
+    finding = find(
+        failed("C4", {"source_tx_id": 3}),
+        transactions=[transaction(*changes)],
+        still_in_source=still_in_source,
+    )["C4"]
+    assert finding.can_resolve is (NO if reason else YES)
+    assert finding.to_resolve == ([] if reason else [3])
     assert reason in finding.why
 
 
-def deleted_line(source_tx_id: int, line_id: int) -> ChangeEvent:
-    return change(source_tx_id, "d", before={"id": line_id, "entry_id": "a"})
-
-
-@pytest.mark.parametrize(
-    ("transactions", "to_resolve"),
-    [
-        ([transaction(change(3, "d", ENTRIES, ENTRY), deleted_line(3, 1), deleted_line(3, 2))], []),
-        (
-            [
-                transaction(
-                    change(3, "d", ENTRIES, ENTRY),
-                    *(deleted_line(3, line_id) for line_id in (1, 2, 5)),
-                )
-            ],
-            [3],
-        ),
-        # The rest of the lines goes in another transaction. S1 compares after both.
-        (
-            [
-                transaction(change(3, "d", ENTRIES, ENTRY), deleted_line(3, 1), deleted_line(3, 2)),
-                transaction(deleted_line(4, 5)),
-            ],
-            [3, 4],
-        ),
-        # A line that this run brought to an entry that was published before.
-        (
-            [
-                transaction(line(3, 6, "a", 1)),
-                transaction(
-                    change(4, "d", ENTRIES, ENTRY),
-                    *(deleted_line(4, line_id) for line_id in (1, 2, 5)),
-                ),
-            ],
-            [],
-        ),
-    ],
-    ids=["two of three lines", "all three lines", "in two transactions", "a line added by this run"],
-)
-def test_a_deleted_entry_can_be_cleared_only_if_no_line_of_it_is_left(
-    transactions: list[SourceTransaction], to_resolve: list[int]
-) -> None:
-    """The verifier's finding: with one of three lines left, S1 blocks every run after `resolve`."""
-    illegal = [event for tx in transactions for event in tx.events if event.op == "d"]
-    rows = [{"source_tx_id": tx} for tx in dict.fromkeys(event.source_tx_id for event in illegal)]
-    finding = find(failed("C4", *rows), transactions=transactions, published_lines={"a": {1, 2, 5}})["C4"]
-    assert finding.to_resolve == to_resolve
+def test_an_entry_whose_currency_was_changed_and_changed_back_can_be_cleared() -> None:
+    there = transaction(change(3, "u", ENTRIES, ENTRY, **IN_USD))
+    back = transaction(change(4, "u", ENTRIES, IN_USD, **ENTRY))
+    finding = find(
+        failed("C4", {"source_tx_id": 3}, {"source_tx_id": 4}),
+        transactions=[there, back],
+        still_in_source={"a": "EUR"},
+    )["C4"]
+    assert finding.to_resolve == [3, 4]
 
 
 def test_c5_and_i8_can_never_be_cleared() -> None:
@@ -482,9 +448,10 @@ def test_a_value_from_the_data_cannot_break_the_table(tmp_path: Path) -> None:
 
 
 def test_markup_in_a_value_is_shown_and_not_drawn(tmp_path: Path) -> None:
-    row = {"business_key": "<b>x</b> `y` [z](http://example.com)", "copies": 2, "entry_ids": ["a"]}
+    row = {"business_key": r"<b>x</b> `y` \[z\](http://example.com)", "copies": 2, "entry_ids": ["a"]}
     text, _ = write(tmp_path, new_incident(failed("I3", row)))
-    assert r"| &lt;b&gt;x&lt;/b&gt; \`y\` \[z\](http://example.com) |" in text
+    # A backslash in the value is escaped too. Otherwise it would take the escaping off.
+    assert r"| &lt;b&gt;x&lt;/b&gt; \`y\` \\\[z\\\](http://example.com) |" in text
 
 
 def test_c5_has_a_query_for_postgres_and_no_branch(tmp_path: Path) -> None:

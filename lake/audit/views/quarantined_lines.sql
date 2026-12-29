@@ -12,11 +12,12 @@ WITH images AS (
     SELECT -1, before
       FROM quarantined_events WHERE source_table = 'journal_lines' AND before IS NOT NULL
 ), entries AS (
-    -- One row per entry, so that the join cannot repeat a line.
-    SELECT id, min(currency) AS currency
-      FROM (SELECT id, currency FROM journal_entries
+    -- One row per entry, so that the join cannot repeat a line. Silver's currency first: if the
+    -- entry was changed in quarantine, that is still the total in which silver counts its lines.
+    SELECT id, coalesce(min(currency) FILTER (WHERE published), min(currency)) AS currency
+      FROM (SELECT id, currency, true AS published FROM journal_entries
             UNION ALL
-            SELECT after ->> 'id', after ->> 'currency'
+            SELECT after ->> 'id', after ->> 'currency', false
               FROM quarantined_events WHERE source_table = 'journal_entries' AND after IS NOT NULL)
      GROUP BY id
 )

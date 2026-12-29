@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import enum
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence, Set
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -63,10 +63,11 @@ SCHEMA = (
 def explain(
     checks: Sequence[CheckResult],
     transactions: Sequence[SourceTransaction],
-    published_lines: Mapping[str, Set[int]],
+    still_in_source: Mapping[str, str | None],
 ) -> list[Finding]:
-    """One finding for each failed check, in the order of `checks`. `published_lines` has the line
-    ids, in published silver, of every entry that `transactions` delete."""
+    """One finding for each failed check, in the order of `checks`. `still_in_source` has the
+    entries that `transactions` change or delete and that still have lines in the source, with their
+    currency there."""
     origins = Origins(transactions)
     failed = [check for check in checks if not check.passed]
     unbalanced = next((check.offending for check in failed if check.check == "I1"), [])
@@ -87,7 +88,7 @@ def explain(
             for check in failed
         ]
     findings = {
-        check.check: _finding(check, sources[check.check], transactions, published_lines, origins)
+        check.check: _finding(check, sources[check.check], transactions, still_in_source, origins)
         for check in failed
         if check.check not in SOURCE_CHECKS
     }
@@ -171,7 +172,7 @@ def _finding(
     check: CheckResult,
     sources: list[list[int]],
     transactions: Sequence[SourceTransaction],
-    published_lines: Mapping[str, Set[int]],
+    still_in_source: Mapping[str, str | None],
     origins: Origins,
 ) -> Finding:
     """A C or I check."""
@@ -179,7 +180,7 @@ def _finding(
         return _not_resolvable(check, sources, SCHEMA)
     # A source transaction goes to quarantine as a whole or not at all. So one change that S1 could
     # not explain keeps the whole transaction from being cleared.
-    unexplained = _unexplained_changes(transactions, published_lines) if check.check == "C4" else {}
+    unexplained = _unexplained_changes(transactions, still_in_source) if check.check == "C4" else {}
     clearable = [[tx for tx in row if tx not in unexplained] for row in sources]
     to_resolve = origins.in_commit_order(tx for row in clearable for tx in row)
     if all(clearable):
@@ -195,55 +196,40 @@ def _finding(
 
 
 def _unexplained_changes(
-    transactions: Sequence[SourceTransaction], published_lines: Mapping[str, Set[int]]
+    transactions: Sequence[SourceTransaction], still_in_source: Mapping[str, str | None]
 ) -> dict[int, str]:
     """The source transactions with a change that S1 cannot account for once it is in quarantine, and
     why. S1 takes the quarantined lines off the source's numbers, by their row images, and so sees
     only what happened to lines. Resolved, such a transaction would block every later run on S1."""
     found = {}
-    left = _lines_left(transactions, published_lines)
+    original: dict[str, Any] = {}  # each entry's currency before the first change
     for transaction in transactions:
         for event in transaction.events:
-            tx, before, after = event.source_tx_id, event.before or {}, event.after or {}
+            tx, before = event.source_tx_id, event.before or {}
             if event.op == "t":
                 found[tx] = (
                     f"Source transaction {tx} has a truncate, which has no row images: nothing says what "
                     "it removed."
                 )
-            elif event.source_table != "journal_entries":
-                continue
-            # An entry has lines. If none is known, nothing says that they are gone.
-            elif event.op == "d" and left.get(str(before.get("id"))) != set():
-                found[tx] = (
-                    f"Source transaction {tx} deletes a journal entry, and not all of its lines. Those "
-                    "that are left have no currency in the source any more, and S1 could not account for "
-                    "that."
-                )
-            elif event.op == "u" and before.get("currency") != after.get("currency"):
-                found[tx] = (
-                    f"Source transaction {tx} changes the currency of a journal entry. Its lines then "
-                    "count in another total in the source, and S1 could not account for that."
-                )
+            elif event.source_table == "journal_entries" and event.op in ("u", "d"):
+                entry_id = str(before.get("id"))
+                original.setdefault(entry_id, before.get("currency"))
+                if entry_id not in still_in_source:
+                    continue  # all its lines are gone, and each deleted line has an image of its own
+                now = still_in_source[entry_id]
+                if now is None:
+                    found[tx] = (
+                        f"Source transaction {tx} is about a journal entry that was deleted, and not all "
+                        "of its lines. Those that are left have no currency in the source any more, and "
+                        "S1 could not account for that."
+                    )
+                elif now != original[entry_id]:
+                    found[tx] = (
+                        f"Source transaction {tx} is about a journal entry whose currency has changed "
+                        f"from {original[entry_id]} to {now}. Its lines count in another total in the "
+                        "source, and S1 could not account for that."
+                    )
     return found
-
-
-def _lines_left(
-    transactions: Sequence[SourceTransaction], published_lines: Mapping[str, Set[int]]
-) -> dict[str, set[Any]]:
-    """The lines that each entry still has in the source after all of `transactions`. That is the
-    moment of the checkpoint, which S1 compares with."""
-    left: dict[str, set[Any]] = defaultdict(set)
-    for entry_id, line_ids in published_lines.items():
-        left[entry_id] |= line_ids
-    for transaction in transactions:
-        for event in transaction.events:
-            if event.source_table != "journal_lines":
-                continue
-            if event.before is not None:
-                left[str(event.before.get("entry_id"))].discard(event.before.get("id"))
-            if event.after is not None:
-                left[str(event.after.get("entry_id"))].add(event.after.get("id"))
-    return left
 
 
 def _what_to_choose(check: CheckResult, sources: list[list[int]]) -> str:

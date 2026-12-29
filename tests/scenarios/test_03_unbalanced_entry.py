@@ -8,6 +8,7 @@ import json
 
 from lake.applier.run_records import records
 from lake.catalog import connect_catalog
+from lake.query import connect_lake, query
 from lake.settings import StackSettings
 from source.seeder import faults
 from tests.integration.lakes import main_snapshots
@@ -49,6 +50,15 @@ def test_an_unbalanced_entry_blocks_until_it_is_resolved(fault_stack: StackSetti
         "I6": [source_tx],
     }
     assert all(check["resolvable"] for check in report["failed_checks"])
+
+    # The command that shows what the transaction did. A person decides by these numbers.
+    [suspect] = report["source_transactions_to_look_at"]
+    with connect_lake(fault_stack.lake) as conn:
+        shown = query(conn, suspect["show"].split('"')[1])
+    lines = [line for line in shown.splitlines() if "journal_lines" in line]
+    assert [("DEBIT" in line, "100" in line) for line in lines] == [(True, True), (False, False)]
+    # Both merchants were funded with 9710: one was debited 100, the other credited 90.
+    assert all(balance in shown for balance in ("9710", "9610", "9800"))
 
     output = ledgerlake(fault_stack, "resolve", "--source-tx", str(source_tx), "--reason", "scenario 3")
     assert f"fault:unbalanced:{entry_id}" in output

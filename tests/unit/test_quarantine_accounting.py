@@ -145,6 +145,15 @@ def test_s1_an_entry_that_is_known_twice_does_not_multiply_its_lines() -> None:
     assert s1(checkpoint(6, {"EUR": Totals(157, 150)}, BALANCES), more) == []
 
 
+def test_s1_counts_a_deleted_line_in_the_currency_that_silver_has() -> None:
+    """Entry b was changed from EUR to CHF, which sorts first, and then lost all its lines."""
+    changed = quarantine(
+        change("journal_entries", ENTRIES[1], ENTRIES[1] | {"currency": "CHF"}),
+        *(change("journal_lines", row, None) for row in LINES[3:]),
+    )
+    assert s1(checkpoint(3, {"EUR": Totals(100, 100)}, BALANCES), changed) == []
+
+
 def test_s1_subtracts_amounts_that_do_not_fit_in_64_bits() -> None:
     big = 2**63 - 1
     lines = [line(n, "c", 1, "DEBIT", big) for n in (6, 7)] + [line(n, "c", 2, "CREDIT", big) for n in (8, 9)]

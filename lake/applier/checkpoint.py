@@ -145,6 +145,30 @@ def _read_ledger(conn: psycopg.Connection) -> Checkpoint:
     )
 
 
+def entries_with_lines(
+    conn: psycopg.Connection, transactions: Sequence[SourceTransaction]
+) -> dict[str, str | None]:
+    """For the incident report of a run that C4 blocked. Of the entries that `transactions` change or
+    delete, those that still have lines in the source, with their currency there: None if the entry
+    itself is gone.
+
+    Asked in Postgres. The lake cannot tell: some of the lines can be in quarantine, or never have
+    arrived.
+    """
+    changed = {
+        str(event.before.get("id"))
+        for transaction in transactions
+        for event in transaction.events
+        if event.source_table == "journal_entries" and event.before is not None
+    }
+    rows = conn.execute(
+        "SELECT DISTINCT l.entry_id::text, e.currency FROM journal_lines l "
+        "LEFT JOIN journal_entries e ON e.id = l.entry_id WHERE l.entry_id::text = ANY(%s)",
+        (list(changed),),
+    ).fetchall()
+    return dict(rows)
+
+
 def wait_for_checkpoint(
     catalog: Catalog, names: LakeNames, checkpoint: Checkpoint, cursor: int, timeout_seconds: int
 ) -> CapturedCheckpoint:

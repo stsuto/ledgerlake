@@ -8,7 +8,7 @@ that reproduce it are in `reproduce.py`.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Mapping, Sequence, Set
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -58,8 +58,9 @@ class Incident:
     transactions: Sequence[SourceTransaction] = ()
     quarantined: Sequence[Rejected] = ()  # by this run
     degraded_accounts: Sequence[int] = ()
-    # The line ids in published silver of each entry that the run saw deleted, if C4 failed.
-    published_lines: Mapping[str, Set[int]] = field(default_factory=dict)
+    # If C4 failed: the entries that the run saw changed or deleted and that still have lines in the
+    # source, with their currency there (`checkpoint.entries_with_lines`).
+    still_in_source: Mapping[str, str | None] = field(default_factory=dict)
     # The snapshot of each silver table's branch. Empty if the run was blocked before it wrote.
     targets: Mapping[str, int] = field(default_factory=dict)
     # Those of `targets` that have no row (`reproduce.tables_without_rows`).
@@ -86,7 +87,7 @@ def _write(path: Path, text: str) -> None:
 
 def report(incident: Incident) -> dict[str, Any]:
     """The content of the JSON file."""
-    findings = explain(incident.checks, incident.transactions, incident.published_lines)
+    findings = explain(incident.checks, incident.transactions, incident.still_in_source)
     return {
         "run_id": incident.run_id,
         "reason": incident.reason,

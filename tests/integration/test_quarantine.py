@@ -16,10 +16,11 @@ from lake.applier.run_records import PUBLISHING, append_record, records
 from lake.catalog import connect_catalog
 from lake.settings import StackSettings
 from lake.tables import LakeNames
+from source.connection import connect
 from tests.fixtures.recording import bronze_rows
 from tests.integration.lakes import fill_bronze, main_snapshots, new_lake, published
 from tests.integration.recorded_source import RecordedSource, new_recorded_source
-from tests.support import SourceDatabases
+from tests.support import SUPERUSER, SourceDatabases
 
 Rows = list[dict[str, Any]]
 
@@ -225,6 +226,51 @@ def test_an_illegal_change_blocks_before_anything_is_written(
     assert result.report is not None
     report = json.loads(result.report.with_suffix(".json").read_text(encoding="utf-8"))
     assert [check["source_transactions"] for check in report["failed_checks"]] == [[tx]]
+
+
+@pytest.mark.parametrize("left", [0, 1], ids=["all its lines", "all but one line"])
+def test_the_report_knows_whether_a_deleted_entry_still_has_lines_in_the_source(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource, left: int
+) -> None:
+    rows = bronze_rows()
+    recorded.commit(rows)
+    fill_bronze(catalog, names, rows)
+    assert run_once(recorded).outcome is Outcome.PUBLISHED
+    # Delete one published entry, in Postgres and in what change capture delivers.
+    tx = posted_transactions(rows)[0]
+    [entry] = [row for row in rows if is_entry(row) and row["source_tx_id"] == tx]
+    lines = [row for row in rows if (row["source_tx_id"], row["source_table"]) == (tx, "journal_lines")]
+    deleted = [entry, *lines[left:]]
+    with connect(recorded.settings, SUPERUSER) as conn:
+        conn.execute("SET LOCAL session_replication_role = replica")
+        for row in deleted:
+            table, row_id = row["source_table"], json.loads(row["after"])["id"]
+            conn.execute(f"DELETE FROM {table} WHERE id = %s".encode(), (row_id,))
+    deletes = [
+        {**row, "op": "d", "before": row["after"], "after": None, "source_tx_id": 5000, "offset": 9000 + n}
+        for n, row in enumerate(deleted)
+    ]
+    end = next(row for row in rows if row["op"] == "END")
+    last = max(row["lsn"] for row in catalog.load_table(names.bronze_events).scan().to_arrow().to_pylist())
+    for lsn, row in enumerate(deletes, start=last + 1):
+        row["lsn"] = lsn
+    marker = json.dumps(json.loads(end["after"]) | {"event_count": len(deletes)})
+    fill_bronze(
+        catalog,
+        names,
+        [*deletes, {**end, "source_tx_id": 5000, "lsn": last + 100, "offset": 9999, "after": marker}],
+    )
+
+    result = run_once(recorded)
+
+    assert (result.outcome, result.reason) == (Outcome.BLOCKED, "failed checks: C4")
+    assert result.report is not None
+    [c4] = json.loads(result.report.with_suffix(".json").read_text(encoding="utf-8"))["failed_checks"]
+    assert c4["resolvable"] is (left == 0)
+    # And the answer is true, whichever it is.
+    resolve(catalog, names, recorded.settings, 5000, "test")
+    after = run_once(recorded)
+    assert (after.outcome is Outcome.PUBLISHED) is (left == 0), after.reason
 
 
 def test_resolve_refuses_an_id_that_is_not_waiting(

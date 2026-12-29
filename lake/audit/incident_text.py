@@ -205,4 +205,4 @@ def _cell(value: Any) -> str:
     # A line break or a bar in the data would break the table, and a tag or a link would be drawn as
     # one. The data is to be read as it is.
     text = html.escape(" ".join(str(value).split()), quote=False)
-    return re.sub(r"([|`\[\]])", r"\\\1", text)
+    return re.sub(r"([\\|`\[\]])", r"\\\1", text)

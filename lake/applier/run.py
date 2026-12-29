@@ -25,6 +25,7 @@ from lake.applier.checkpoint import (
     TIMEOUT_SECONDS,
     LedgerBusy,
     SchemaMismatch,
+    entries_with_lines,
     limit_lock_wait,
     take_checkpoint,
     wait_for_checkpoint,
@@ -33,7 +34,6 @@ from lake.applier.lock import holds_run_lock, run_lock
 from lake.applier.publish import PublishRejected, finish_publish, recover, require_ancestors
 from lake.applier.quarantine import (
     Rejected,
-    lines_of_deleted_entries,
     published_ids,
     quarantined_events,
     set_aside_resolved,
@@ -165,8 +165,8 @@ def _apply(catalog: Catalog, names: LakeNames, conn: psycopg.Connection, timeout
     changes = check_changes(transactions)
     where = {"checkpoint_id": checkpoint.id, "checkpoint_lsn": last_lsn}
     if not changes.passed:
-        published_lines = lines_of_deleted_entries(catalog, names, transactions)
-        return block_on_checks([changes], transactions=transactions, published_lines=published_lines, **where)
+        still_in_source = entries_with_lines(conn, transactions)
+        return block_on_checks([changes], transactions=transactions, still_in_source=still_in_source, **where)
     try:
         transactions, broken = validate(transactions, *published_ids(catalog, names))
     except UnsupportedChange as error:

@@ -77,27 +77,6 @@ def quarantined_events(catalog: Catalog, names: LakeNames, run_ids: Collection[s
     return [change_event(row) for row in rows if row["run_id"] in run_ids]
 
 
-def lines_of_deleted_entries(
-    catalog: Catalog, names: LakeNames, transactions: Sequence[SourceTransaction]
-) -> dict[str, set[int]]:
-    """The ids of the published lines of every entry that `transactions` delete. The incident report
-    needs them: an entry that was deleted without all of its lines cannot be resolved."""
-    # str() because C4 looks at changes before the row contracts have judged them.
-    deleted = {
-        str(event.before.get("id"))
-        for transaction in transactions
-        for event in transaction.events
-        if (event.source_table, event.op) == ("journal_entries", "d") and event.before is not None
-    }
-    lines: dict[str, set[int]] = {}
-    if deleted:
-        scan = catalog.load_table(names.silver_lines).scan(selected_fields=("id", "entry_id"))
-        for row in scan.to_arrow().to_pylist():
-            if row["entry_id"] in deleted:
-                lines.setdefault(row["entry_id"], set()).add(row["id"])
-    return lines
-
-
 def published_ids(catalog: Catalog, names: LakeNames) -> tuple[set[str], set[int]]:
     """The ids of the entries and of the accounts on `main`, for C3."""
     entries, accounts = (
