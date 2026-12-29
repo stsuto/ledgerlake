@@ -150,6 +150,35 @@ def test_a_blocked_run_does_not_count_what_it_quarantined(
     assert run_once(recorded).outcome is Outcome.PUBLISHED
 
 
+def test_a_run_that_dies_after_it_wrote_to_quarantine_does_not_count(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = bronze_rows()
+    malformed = posted_transactions(rows)[2]
+    change_image(rows, malformed, "journal_entries", entry_type="CHARGEBACK")
+    recorded.commit(rows)
+    fill_bronze(catalog, names, rows)
+
+    class Killed(Exception):
+        pass
+
+    def die(name: str) -> None:
+        if name == "run.after_quarantine":
+            raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run_module, "crash_point", die)
+        with pytest.raises(Killed):
+            run_once(recorded)
+    assert len(catalog.load_table(names.rejected_events).scan().to_arrow()) > 0
+    assert records(catalog, names) == []
+
+    # Two runs: the first quarantines it again, the second reads what earlier runs have left.
+    for expected in ([malformed], []):
+        assert run_once(recorded).outcome is Outcome.PUBLISHED
+        assert json.loads(records(catalog, names)[-1]["quarantined_source_txs"]) == expected
+
+
 def test_a_reversal_of_a_quarantined_entry_is_quarantined_in_a_later_run_too(
     catalog: Catalog, names: LakeNames, recorded: RecordedSource
 ) -> None:
