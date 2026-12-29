@@ -32,7 +32,7 @@ A run that a check blocks leaves a person with a question: is the data wrong, or
 - **The query is one argument between double quotes, in PowerShell 5.1 and in bash.** So it has no double quote, no `$` and no backtick, and the comments of the SQL file are left out.
 - **C5 runs in Postgres**, so its query goes to `psql` in the container of the source database, as `ledger_run`. `information_schema` shows a role only what it may read, so another role could see another result.
 - `lake/audit/findings.py` maps rows to source transactions and applies the table in the spec. `resolve` keeps a source transaction of this run out of silver, so a row that an earlier run published cannot be cleared.
-- **C4 cannot be cleared if S1 could not account for the change afterwards**: a truncate, a journal entry that was deleted while its lines stay, and a journal entry with another currency. S1 takes the quarantined lines off the source's numbers by their row images, and none of the three changes shows there (ADR-0012). Resolved, the transaction would block every later run on S1.
+- **C4 cannot be cleared if S1 could not account for the change afterwards**: a truncate, a journal entry that was deleted without all of its lines, and a journal entry with another currency. S1 takes the quarantined lines off the source's numbers by their row images, and none of the three changes shows there (ADR-0012). Resolved, the transaction would block every later run on S1.
 - **Why I8 cannot be resolved, and nothing next to it.** The source enforces its primary keys, so the second copy was made by the pipeline. A copy of an entry also fails I3, a copy of a reversal I4. To resolve those would put a sound transaction into quarantine and hide the fault.
 - **Why S1 and S2 alone cannot be resolved.** They ask if silver holds what the source holds. If no C or I check fails, the data is sound and the pipeline lost or changed something. No source transaction is wrong, so there is none to take out. Next to a failure that can be cleared they are usually its consequence. The report says so, and what it means if they still fail alone.
 - **For I3, I4 and I5 not every named transaction is wrong.** One of two entries with the same key may stay, and an overdrawn account names every transaction with a line on it. The report says that one is enough. It puts the source transaction that most failed checks lead to first.
@@ -49,7 +49,8 @@ A run that a check blocks leaves a person with a question: is the data wrong, or
 - Harder: DuckDB 2.0.1 cannot read the empty snapshot that `init` makes. The run has to tell the report which silver tables are empty (`tables_without_rows`), and the query then uses an empty SELECT for them.
 - Harder: the query for S2 is about 80 lines long. That is the price of option C. The report keeps the queries at its end.
 - Harder: the query for I7 names each source transaction that the run itself rejected. With thousands of them it would be too long to paste.
-- If an entry is deleted together with only some of its lines, the report says that `resolve` can clear it. The run does not know how many lines an entry had. S1 would then block, and no data would be wrong in silver.
+- To know whether all lines of a deleted entry are gone, the run looks up the entry's lines in published silver. The first version only asked if any line was deleted with it. The verifier deleted an entry with two of its three lines: the report offered `resolve`, and S1 then blocked every later run.
+- A value from the source is shown as it is, but cut at 100 characters and with its markup escaped. Whoever may write to the source chooses that text, and it must not look like a part of the report.
 - A resolved transaction is named by its id. The report is about one run; an old report must not be used later. `resolve` refuses an id that is not waiting.
 
 ## 5. How to break it
@@ -61,6 +62,7 @@ Each of these was tried, and the named tests failed. Tests without a path are in
 | C4: offer `resolve` for a truncate | `test_c4_can_be_cleared_unless_it_is_a_truncate` and two more |
 | C4: offer it for a deleted entry whose lines stay, or for a changed currency | `test_c4_cannot_be_cleared_if_s1_could_not_account_for_the_change`, one case each |
 | C4: accept the deleted lines of any entry | the same test, case `entry deleted with the lines of another` |
+| C4: ask only if any line was deleted with the entry | `test_a_deleted_entry_can_be_cleared_only_if_no_line_of_it_is_left`, and the verifier's `test_m3b_the_report_keeps_its_promise.py` |
 | I8: let the other checks be cleared next to it | `test_nothing_can_be_cleared_when_a_row_was_applied_twice` |
 | S1, S2: offer `resolve` when they fail alone, or next to a failure that cannot be cleared | `test_s1_and_s2_can_be_cleared_only_with_a_check_that_can` |
 | Ignore the rows that an earlier run published | `test_a_check_with_rows_of_this_run_and_of_an_earlier_one_can_be_cleared_in_part` |

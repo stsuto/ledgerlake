@@ -329,7 +329,7 @@ The incident report says for each failed check whether `resolve` can clear it, a
 
 | Failed check | Can `resolve` clear it? |
 | --- | --- |
-| C4 | Yes, with two exceptions, which S1 could not account for afterwards: a truncate, because it has no row images, and a journal entry that was deleted without its lines or whose currency was changed |
+| C4 | Yes, with two exceptions, which S1 could not account for afterwards: a truncate, because it has no row images, and a journal entry that was deleted without all of its lines or whose currency was changed |
 | C5 | No. The source schema has to be put back, or the contract changed |
 | I1 to I7 | Yes, if the offending rows come from source transactions of this run, and I8 has passed |
 | I8 | No, and then no other check either. The source enforces its primary keys, so a repeated key means that the pipeline applied a row twice |

@@ -5,6 +5,8 @@ It starts with the conclusion: what failed, and what to do now. The rest is ther
 
 from __future__ import annotations
 
+import html
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -200,5 +202,7 @@ def _cell(value: Any) -> str:
         return "NULL"
     if isinstance(value, list):
         return ", ".join(_cell(item) for item in value)
-    # A line break or a bar in the data would break the table.
-    return " ".join(str(value).split()).replace("|", "\\|")
+    # A line break or a bar in the data would break the table, and a tag or a link would be drawn as
+    # one. The data is to be read as it is.
+    text = html.escape(" ".join(str(value).split()), quote=False)
+    return re.sub(r"([|`\[\]])", r"\\\1", text)

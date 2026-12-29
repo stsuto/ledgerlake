@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from lake.applier.contracts import CONTRACTS, ContractBroken, parse
+from lake.applier.contracts import CONTRACTS, ContractBroken, parse, shown
 from lake.audit.source_schema import SOURCE_CONTRACT
 from tests.fixtures.images import ENTRY_ID, IMAGES
 
@@ -209,3 +209,14 @@ def test_every_mistake_of_a_row_is_in_the_reason_and_c1_goes_first() -> None:
     assert refused.value.check == "C1"
     assert "side is 'BOTH'" in refused.value.reason
     assert "line_no is '1'" in refused.value.reason
+
+
+def test_a_value_from_the_source_is_cut_and_cannot_break_a_message() -> None:
+    # The writer of a row chooses the text. It must not look like a line of the message itself.
+    assert shown("a\nentry fine") == r"'a\nentry fine'"
+    long = shown("x" * 5000)
+    assert len(long) < 150
+    assert long.endswith("... (5002 characters)")
+    with pytest.raises(ContractBroken) as broken:
+        parse("journal_entries", IMAGES["journal_entries"] | {"entry_type": "x" * 5000})
+    assert len(broken.value.reason) < 300

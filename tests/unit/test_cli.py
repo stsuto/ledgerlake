@@ -165,7 +165,7 @@ def test_resolve_says_what_the_transaction_holds(
     assert asked == [(812, "why")]
     output = capsys.readouterr().out
     assert "journal_lines c" in output
-    assert "entry fault:unbalanced:1" in output
+    assert "entry with business key 'fault:unbalanced:1'" in output
 
 
 @pytest.mark.parametrize(

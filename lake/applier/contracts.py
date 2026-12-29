@@ -18,6 +18,8 @@ from pydantic_core import from_json
 # The columns whose value C2 judges. Everything else that can be wrong with a row is C1.
 C2_COLUMNS = ("amount_minor", "side", "currency")
 
+MAX_SHOWN = 100  # characters of a value in a message
+
 
 class ContractBroken(Exception):
     """A row image does not match the contract of its table."""
@@ -116,6 +118,13 @@ CONTRACTS: dict[str, type[Row]] = {
 }
 
 
+def shown(value: object) -> str:
+    """A value from the source, for a message to a person. The writer of a row chooses its text, so a
+    line break is written as \\n and a long value is cut: neither can pass for the message itself."""
+    text = repr(value)
+    return text if len(text) <= MAX_SHOWN else f"{text[:MAX_SHOWN]}... ({len(text)} characters)"
+
+
 def parse(source_table: str, image: Mapping[str, Any]) -> dict[str, Any]:
     """The row with the types that silver uses, or ContractBroken."""
     try:
@@ -128,7 +137,7 @@ def parse(source_table: str, image: Mapping[str, Any]) -> dict[str, Any]:
         reason = "; ".join(
             f"{problem['loc'][0]} is missing"
             if problem["type"] == "missing"
-            else f"{problem['loc'][0]} is {problem['input']!r}: {problem['msg']}"
+            else f"{problem['loc'][0]} is {shown(problem['input'])}: {problem['msg']}"
             for problem in problems
         )
         raise ContractBroken("C2" if only_c2 else "C1", reason) from error

@@ -20,6 +20,7 @@ from pyiceberg.exceptions import CommitFailedException
 from lake import setup as lake_setup
 from lake import stack
 from lake.applier.checkpoint import TIMEOUT_SECONDS, CheckpointNotCaptured, LedgerBusy
+from lake.applier.contracts import shown
 from lake.applier.lock import AnotherRunIsActive
 from lake.applier.publish import PublishRejected
 from lake.applier.resolve import ResolveRefused, resolve
@@ -156,7 +157,7 @@ def resolve_once(*, source_tx: int, reason: str) -> int:
     for change, count in sorted(resolution.changes.items()):
         print(f"  {change:<20} {count}")
     for key in resolution.business_keys:
-        print(f"  entry {key}")
+        print(f"  entry with business key {shown(key)}")
     return 0
 
 

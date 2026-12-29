@@ -8,7 +8,7 @@ that reproduce it are in `reproduce.py`.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -58,6 +58,8 @@ class Incident:
     transactions: Sequence[SourceTransaction] = ()
     quarantined: Sequence[Rejected] = ()  # by this run
     degraded_accounts: Sequence[int] = ()
+    # The line ids in published silver of each entry that the run saw deleted, if C4 failed.
+    published_lines: Mapping[str, Set[int]] = field(default_factory=dict)
     # The snapshot of each silver table's branch. Empty if the run was blocked before it wrote.
     targets: Mapping[str, int] = field(default_factory=dict)
     # Those of `targets` that have no row (`reproduce.tables_without_rows`).
@@ -84,7 +86,7 @@ def _write(path: Path, text: str) -> None:
 
 def report(incident: Incident) -> dict[str, Any]:
     """The content of the JSON file."""
-    findings = explain(incident.checks, incident.transactions)
+    findings = explain(incident.checks, incident.transactions, incident.published_lines)
     return {
         "run_id": incident.run_id,
         "reason": incident.reason,
@@ -180,7 +182,13 @@ def _reproduce(incident: Incident, check: str) -> tuple[str, str]:
 
 
 def _transaction_query(names: LakeNames, source_tx_id: int) -> str:
+    # Single fields, not the row images: DuckDB cuts long text off when it prints a table, and the
+    # amounts are what a person has to see before a `resolve` that cannot be taken back.
     return (
-        f"SELECT source_table, op, before, after FROM {names.bronze_events} "
+        "SELECT source_table, op, coalesce(after, before) ->> 'id' AS id, "
+        "coalesce(after, before) ->> 'account_id' AS account, coalesce(after, before) ->> 'side' AS side, "
+        "before ->> 'amount_minor' AS old_amount, after ->> 'amount_minor' AS amount, "
+        "before ->> 'balance_minor' AS old_balance, after ->> 'balance_minor' AS balance "
+        f"FROM {names.bronze_events} "
         f"WHERE source_tx_id = {source_tx_id} AND source_table <> '_transaction' ORDER BY lsn"
     )

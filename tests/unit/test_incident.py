@@ -71,8 +71,12 @@ def failed(check: str, *rows: Row) -> CheckResult:
     return CheckResult(check, list(rows) or [{"total": "lines", "silver": 1, "checkpoint": 2}])
 
 
-def find(*checks: CheckResult, transactions: list[SourceTransaction] = TRANSACTIONS) -> dict[str, Finding]:
-    return {finding.check: finding for finding in explain(checks, transactions)}
+def find(
+    *checks: CheckResult,
+    transactions: list[SourceTransaction] = TRANSACTIONS,
+    published_lines: dict[str, set[int]] | None = None,
+) -> dict[str, Finding]:
+    return {finding.check: finding for finding in explain(checks, transactions, published_lines or {})}
 
 
 @pytest.mark.parametrize(
@@ -198,8 +202,8 @@ ENTRIES = "journal_entries"
 @pytest.mark.parametrize(
     ("changes", "can_resolve", "reason"),
     [
-        ([change(3, "d", ENTRIES, ENTRY)], NO, "leaves its lines"),
-        ([change(3, "d", ENTRIES, ENTRY), change(3, "d", before={"id": 1, "entry_id": "b"})], NO, "leaves"),
+        ([change(3, "d", ENTRIES, ENTRY)], NO, "not all of its lines"),
+        ([change(3, "d", ENTRIES, ENTRY), change(3, "d", before={"id": 1, "entry_id": "b"})], NO, "not all"),
         ([change(3, "d", ENTRIES, ENTRY), change(3, "d", before={"id": 1, "entry_id": "a"})], YES, ""),
         ([change(3, "u", ENTRIES, ENTRY, **(ENTRY | {"currency": "USD"}))], NO, "changes the currency"),
         ([change(3, "u", ENTRIES, ENTRY, **(ENTRY | {"metadata": "1"}))], YES, ""),
@@ -226,6 +230,55 @@ def test_c4_cannot_be_cleared_if_s1_could_not_account_for_the_change(
     assert finding.can_resolve is can_resolve
     assert finding.to_resolve == ([3] if can_resolve is YES else [])
     assert reason in finding.why
+
+
+def deleted_line(source_tx_id: int, line_id: int) -> ChangeEvent:
+    return change(source_tx_id, "d", before={"id": line_id, "entry_id": "a"})
+
+
+@pytest.mark.parametrize(
+    ("transactions", "to_resolve"),
+    [
+        ([transaction(change(3, "d", ENTRIES, ENTRY), deleted_line(3, 1), deleted_line(3, 2))], []),
+        (
+            [
+                transaction(
+                    change(3, "d", ENTRIES, ENTRY),
+                    *(deleted_line(3, line_id) for line_id in (1, 2, 5)),
+                )
+            ],
+            [3],
+        ),
+        # The rest of the lines goes in another transaction. S1 compares after both.
+        (
+            [
+                transaction(change(3, "d", ENTRIES, ENTRY), deleted_line(3, 1), deleted_line(3, 2)),
+                transaction(deleted_line(4, 5)),
+            ],
+            [3, 4],
+        ),
+        # A line that this run brought to an entry that was published before.
+        (
+            [
+                transaction(line(3, 6, "a", 1)),
+                transaction(
+                    change(4, "d", ENTRIES, ENTRY),
+                    *(deleted_line(4, line_id) for line_id in (1, 2, 5)),
+                ),
+            ],
+            [],
+        ),
+    ],
+    ids=["two of three lines", "all three lines", "in two transactions", "a line added by this run"],
+)
+def test_a_deleted_entry_can_be_cleared_only_if_no_line_of_it_is_left(
+    transactions: list[SourceTransaction], to_resolve: list[int]
+) -> None:
+    """The verifier's finding: with one of three lines left, S1 blocks every run after `resolve`."""
+    illegal = [event for tx in transactions for event in tx.events if event.op == "d"]
+    rows = [{"source_tx_id": tx} for tx in dict.fromkeys(event.source_tx_id for event in illegal)]
+    finding = find(failed("C4", *rows), transactions=transactions, published_lines={"a": {1, 2, 5}})["C4"]
+    assert finding.to_resolve == to_resolve
 
 
 def test_c5_and_i8_can_never_be_cleared() -> None:
@@ -426,6 +479,12 @@ def test_a_value_from_the_data_cannot_break_the_table(tmp_path: Path) -> None:
     text, content = write(tmp_path, new_incident(failed("I3", row)))
     assert "| a\\|b c | 2 | a, c | NULL | 9, 7 |" in text
     assert content["failed_checks"][0]["offending"][0]["row"] == row
+
+
+def test_markup_in_a_value_is_shown_and_not_drawn(tmp_path: Path) -> None:
+    row = {"business_key": "<b>x</b> `y` [z](http://example.com)", "copies": 2, "entry_ids": ["a"]}
+    text, _ = write(tmp_path, new_incident(failed("I3", row)))
+    assert r"| &lt;b&gt;x&lt;/b&gt; \`y\` \[z\](http://example.com) |" in text
 
 
 def test_c5_has_a_query_for_postgres_and_no_branch(tmp_path: Path) -> None:

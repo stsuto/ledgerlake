@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import enum
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from typing import Any
 
@@ -60,8 +60,13 @@ SCHEMA = (
 )
 
 
-def explain(checks: Sequence[CheckResult], transactions: Sequence[SourceTransaction]) -> list[Finding]:
-    """One finding for each failed check, in the order of `checks`."""
+def explain(
+    checks: Sequence[CheckResult],
+    transactions: Sequence[SourceTransaction],
+    published_lines: Mapping[str, Set[int]],
+) -> list[Finding]:
+    """One finding for each failed check, in the order of `checks`. `published_lines` has the line
+    ids, in published silver, of every entry that `transactions` delete."""
     origins = Origins(transactions)
     failed = [check for check in checks if not check.passed]
     unbalanced = next((check.offending for check in failed if check.check == "I1"), [])
@@ -82,7 +87,7 @@ def explain(checks: Sequence[CheckResult], transactions: Sequence[SourceTransact
             for check in failed
         ]
     findings = {
-        check.check: _finding(check, sources[check.check], transactions, origins)
+        check.check: _finding(check, sources[check.check], transactions, published_lines, origins)
         for check in failed
         if check.check not in SOURCE_CHECKS
     }
@@ -163,14 +168,18 @@ def _is_behind(entry: Row, currency: str | None, origins: Origins) -> bool:
 
 
 def _finding(
-    check: CheckResult, sources: list[list[int]], transactions: Sequence[SourceTransaction], origins: Origins
+    check: CheckResult,
+    sources: list[list[int]],
+    transactions: Sequence[SourceTransaction],
+    published_lines: Mapping[str, Set[int]],
+    origins: Origins,
 ) -> Finding:
     """A C or I check."""
     if check.check == "C5":
         return _not_resolvable(check, sources, SCHEMA)
     # A source transaction goes to quarantine as a whole or not at all. So one change that S1 could
     # not explain keeps the whole transaction from being cleared.
-    unexplained = _unexplained_changes(transactions) if check.check == "C4" else {}
+    unexplained = _unexplained_changes(transactions, published_lines) if check.check == "C4" else {}
     clearable = [[tx for tx in row if tx not in unexplained] for row in sources]
     to_resolve = origins.in_commit_order(tx for row in clearable for tx in row)
     if all(clearable):
@@ -185,17 +194,15 @@ def _finding(
     return Finding(check.check, check.offending, sources, CanResolve.IN_PART, why, to_resolve)
 
 
-def _unexplained_changes(transactions: Sequence[SourceTransaction]) -> dict[int, str]:
+def _unexplained_changes(
+    transactions: Sequence[SourceTransaction], published_lines: Mapping[str, Set[int]]
+) -> dict[int, str]:
     """The source transactions with a change that S1 cannot account for once it is in quarantine, and
     why. S1 takes the quarantined lines off the source's numbers, by their row images, and so sees
     only what happened to lines. Resolved, such a transaction would block every later run on S1."""
     found = {}
+    left = _lines_left(transactions, published_lines)
     for transaction in transactions:
-        lines_deleted_of = {
-            event.before.get("entry_id")
-            for event in transaction.events
-            if (event.source_table, event.op) == ("journal_lines", "d") and event.before is not None
-        }
         for event in transaction.events:
             tx, before, after = event.source_tx_id, event.before or {}, event.after or {}
             if event.op == "t":
@@ -205,10 +212,12 @@ def _unexplained_changes(transactions: Sequence[SourceTransaction]) -> dict[int,
                 )
             elif event.source_table != "journal_entries":
                 continue
-            elif event.op == "d" and before.get("id") not in lines_deleted_of:
+            # An entry has lines. If none is known, nothing says that they are gone.
+            elif event.op == "d" and left.get(str(before.get("id"))) != set():
                 found[tx] = (
-                    f"Source transaction {tx} deletes a journal entry and leaves its lines. They have no "
-                    "currency in the source any more, and S1 could not account for that."
+                    f"Source transaction {tx} deletes a journal entry, and not all of its lines. Those "
+                    "that are left have no currency in the source any more, and S1 could not account for "
+                    "that."
                 )
             elif event.op == "u" and before.get("currency") != after.get("currency"):
                 found[tx] = (
@@ -216,6 +225,25 @@ def _unexplained_changes(transactions: Sequence[SourceTransaction]) -> dict[int,
                     "count in another total in the source, and S1 could not account for that."
                 )
     return found
+
+
+def _lines_left(
+    transactions: Sequence[SourceTransaction], published_lines: Mapping[str, Set[int]]
+) -> dict[str, set[Any]]:
+    """The lines that each entry still has in the source after all of `transactions`. That is the
+    moment of the checkpoint, which S1 compares with."""
+    left: dict[str, set[Any]] = defaultdict(set)
+    for entry_id, line_ids in published_lines.items():
+        left[entry_id] |= line_ids
+    for transaction in transactions:
+        for event in transaction.events:
+            if event.source_table != "journal_lines":
+                continue
+            if event.before is not None:
+                left[str(event.before.get("entry_id"))].discard(event.before.get("id"))
+            if event.after is not None:
+                left[str(event.after.get("entry_id"))].add(event.after.get("id"))
+    return left
 
 
 def _what_to_choose(check: CheckResult, sources: list[list[int]]) -> str:

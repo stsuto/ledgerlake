@@ -33,6 +33,7 @@ from lake.applier.lock import holds_run_lock, run_lock
 from lake.applier.publish import PublishRejected, finish_publish, recover, require_ancestors
 from lake.applier.quarantine import (
     Rejected,
+    lines_of_deleted_entries,
     published_ids,
     quarantined_events,
     set_aside_resolved,
@@ -164,7 +165,8 @@ def _apply(catalog: Catalog, names: LakeNames, conn: psycopg.Connection, timeout
     changes = check_changes(transactions)
     where = {"checkpoint_id": checkpoint.id, "checkpoint_lsn": last_lsn}
     if not changes.passed:
-        return block_on_checks([changes], transactions=transactions, **where)
+        published_lines = lines_of_deleted_entries(catalog, names, transactions)
+        return block_on_checks([changes], transactions=transactions, published_lines=published_lines, **where)
     try:
         transactions, broken = validate(transactions, *published_ids(catalog, names))
     except UnsupportedChange as error:
