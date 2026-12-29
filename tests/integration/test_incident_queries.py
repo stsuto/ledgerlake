@@ -11,11 +11,13 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
+import psycopg
 import pytest
 from pyiceberg.catalog import Catalog
 
 from lake.applier import run as run_module
 from lake.applier.assembly import assemble
+from lake.applier.checkpoint import Checkpoint
 from lake.applier.run import Outcome, RunResult, run
 from lake.audit.gate import CHECKS, event_table
 from lake.audit.incident import Incident, write_report
@@ -57,8 +59,16 @@ class Blocked(NamedTuple):
 
 def run_with(source: RecordedSource, write: Callable[[Incident], Path]) -> RunResult:
     """One run, whose checkpoint the test delivers and whose report goes through `write`."""
+
+    def take_checkpoint(conn: psycopg.Connection) -> Checkpoint:
+        checkpoint = source.take_checkpoint(conn)
+        table = source.catalog.load_table(source.names.bronze_events)
+        delivered = table.scan(f"source_tx_id = {checkpoint.source_tx_id}").to_arrow().to_pylist()
+        fill_bronze(source.catalog, source.names, sent_again(delivered))
+        return checkpoint
+
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(run_module, "take_checkpoint", source.take_checkpoint)
+        patch.setattr(run_module, "take_checkpoint", take_checkpoint)
         patch.setattr(run_module, "write_report", write)
         return run(source.catalog, source.names, source.settings, checkpoint_timeout_seconds=1)
 
@@ -118,9 +128,9 @@ def break_every_invariant(rows: Rows) -> None:
     change_image(second, reverses_entry_id=image(first)["reverses_entry_id"])
 
 
-def sent_twice(rows: Rows) -> Rows:
+def sent_again(rows: Rows) -> Rows:
     """Debezium can send an event a second time. The run drops the copy, and so must the queries."""
-    return rows + [{**row, "offset": row["offset"] + 10_000} for row in rows]
+    return [{**row, "offset": row["offset"] + 10_000} for row in rows]
 
 
 @pytest.fixture(scope="module")
@@ -142,7 +152,7 @@ def blocked(
     source.commit(bronze_rows())
     rows = bronze_rows()
     break_every_invariant(rows)
-    fill_bronze(catalog, source.names, sent_twice(rows))
+    fill_bronze(catalog, source.names, rows + sent_again(rows))
     # I8: silver has two of the lines already, as after a publish that nobody finished.
     lines = [image(row) for row in rows if row["source_table"] == "journal_lines"][:2]
     catalog.load_table(source.names.silver_lines).append(arrow_table(SILVER_LINES, lines))
@@ -221,7 +231,7 @@ def test_the_query_for_c4_returns_the_illegal_changes(
     rows = bronze_rows()
     for line in [row for row in rows if row["source_table"] == "journal_lines"][:2]:
         line.update(op="d", before=line["after"], after=None)
-    fill_bronze(catalog, source.names, sent_twice(rows))
+    fill_bronze(catalog, source.names, rows + sent_again(rows))
 
     blocked = run_that_is_blocked(source, tmp_path)
 
