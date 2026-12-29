@@ -173,7 +173,7 @@ def query_the_past(settings: StackSettings, catalog: Catalog, first_run: Record)
     command("query", BALANCES.format(at=f" AT (VERSION => {snapshot})"))
 
     then = balances_at(settings, snapshot)
-    now = balances_at(settings, last_record(catalog, COMPLETE)["lines_snapshot_id"])
+    now = balances_at(settings, records(catalog, NAMES)[-1]["lines_snapshot_id"])
     expect(then != now, "the balances have changed since")
     # What Postgres said at that run: the run wrote it into its checkpoint.
     with connect(settings.source, RUN) as conn:
