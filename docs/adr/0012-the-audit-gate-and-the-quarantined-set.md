@@ -80,6 +80,7 @@ Each of these was tried, and the named tests failed. `test_audit_checks.py` and 
 | `quarantined_lines`: look for the entry in silver only | `test_every_check_passes_when_the_quarantine_explains_the_difference` |
 | `quarantined_lines`: more than one row per entry | `test_s1_an_entry_that_is_known_twice_does_not_multiply_its_lines` |
 | `quarantined_lines`: drop a line without an entry | `test_s1_a_line_without_an_entry_counts_as_a_line_and_in_no_total` |
+| S2: skip a degraded account also when silver does not have it at all | `test_s2_finds_an_account_whose_opening_was_lost_although_the_quarantine_touches_it` |
 | S2: do not skip degraded accounts | `test_s2_skips_an_account_whose_opening_is_in_quarantine` |
 | S2: take the id to skip from one side of the join | `test_s2_still_checks_every_account_that_is_not_degraded`, case `missing in silver` or `missing in the source` |
 | `degraded_accounts`: accept any id | `test_an_account_that_exists_nowhere_is_not_degraded`, `test_a_quarantined_line_with_no_usable_account_does_not_switch_a_check_off` |

@@ -197,6 +197,19 @@ def test_s2_skips_an_account_whose_opening_is_in_quarantine() -> None:
     assert failed(by_name(audit)) == []
 
 
+def test_s2_finds_an_account_whose_opening_was_lost_although_the_quarantine_touches_it() -> None:
+    """Change capture lost the source transaction that opened account 4. What was posted to it later
+    fails C3 and is in quarantine, so S1 is satisfied, and nothing else shows the loss."""
+    posted = quarantine(
+        *new_entry(entry("c"), line(6, "c", 1, "DEBIT", 7), line(7, "c", 4, "CREDIT", 7)),
+        change("accounts", account(4), account(4, balance=7)),
+    )
+    at = checkpoint(7, {"EUR": Totals(157, 157)}, {1: 57, 2: 50, 3: 0, 4: 7})
+    results = by_name(run_audit(ACCOUNTS, ENTRIES, LINES, at, APPLIED, [posted]))
+    assert failed(results) == ["S2"]
+    assert [row["account_id"] for row in results["S2"].offending] == [4]
+
+
 def test_s2_skips_an_account_whose_deletion_is_in_quarantine() -> None:
     at = checkpoint(5, {"EUR": EUR}, {1: 50, 2: 50})
     deletion = quarantine(change("accounts", ACCOUNTS[2], None))
