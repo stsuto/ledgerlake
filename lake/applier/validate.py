@@ -33,17 +33,18 @@ def validate(
         try:
             rows = [(event, _new_row(event)) for event in transaction.events]
             # Its own rows count, in any order: the transaction is applied whole or not at all.
-            entries_now = entries | _inserted_ids(rows, "journal_entries")
-            accounts_now = accounts | _inserted_ids(rows, "accounts")
+            own_entries = _inserted_ids(rows, "journal_entries")
+            own_accounts = _inserted_ids(rows, "accounts")
             for event, row in rows:
-                _check_references(event, row, entries_now, accounts_now)
+                _check_references(event, row, (entries, own_entries), (accounts, own_accounts))
         except ContractBroken as error:
             # `entries` and `accounts` stay as they were. Whatever refers to this transaction later
             # is rejected too, instead of reaching silver with nothing to refer to.
             rejected.append(Rejected(transaction, error.check, error.reason))
         else:
             accepted.append(transaction)
-            entries, accounts = entries_now, accounts_now
+            entries |= own_entries
+            accounts |= own_accounts
     return accepted, rejected
 
 
@@ -68,13 +69,19 @@ def _inserted_ids(rows: Sequence[tuple[ChangeEvent, dict[str, Any]]], table: str
     return {row["id"] for event, row in rows if event.source_table == table and event.op == "c"}
 
 
-def _check_references(event: ChangeEvent, row: dict[str, Any], entries: Set[str], accounts: Set[int]) -> None:
-    """C3, for one row."""
+def _check_references(
+    event: ChangeEvent,
+    row: dict[str, Any],
+    entries: tuple[Set[str], Set[str]],
+    accounts: tuple[Set[int], Set[int]],
+) -> None:
+    """C3, for one row. Of the entries and of the accounts: those known before this transaction, and
+    its own. Two sets and not their union, which would copy all of silver's ids each time."""
     problem = None
     if event.source_table == "journal_lines":
-        if row["entry_id"] not in entries:
+        if not _known(row["entry_id"], entries):
             problem = f"entry {row['entry_id']} does not exist"
-        elif row["account_id"] not in accounts:
+        elif not _known(row["account_id"], accounts):
             problem = f"account {row['account_id']} does not exist"
     elif event.source_table == "journal_entries":
         reversed_id = row["reverses_entry_id"]
@@ -84,10 +91,15 @@ def _check_references(event: ChangeEvent, row: dict[str, Any], entries: Set[str]
         elif reversed_id == row["id"]:
             # Asked before the next question: the entry itself is among the known ones.
             problem = "it reverses itself"
-        elif reversed_id not in entries:
+        elif not _known(reversed_id, entries):
             problem = f"it reverses entry {reversed_id}, which does not exist"
     if problem is not None:
         raise ContractBroken("C3", f"{_name(event)}: {problem}")
+
+
+def _known(identifier: Any, ids: tuple[Set[Any], Set[Any]]) -> bool:
+    before, own = ids
+    return identifier in before or identifier in own
 
 
 def _name(event: ChangeEvent) -> str:
