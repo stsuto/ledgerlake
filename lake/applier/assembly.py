@@ -111,6 +111,11 @@ def _image(text: str | None) -> dict[str, Any] | None:
     return image
 
 
+def image_text(image: dict[str, Any] | None) -> str | None:
+    """The other way round: a row image as the JSON text that the lake tables hold."""
+    return None if image is None else json.dumps(image, ensure_ascii=False)
+
+
 def _position(event: ChangeEvent) -> tuple[int, str, str]:
     # One WAL record can hold several rows, which then share an LSN. Table and key settle their
     # order, so that the order of arrival never shows in the result.

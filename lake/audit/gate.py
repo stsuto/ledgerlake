@@ -20,7 +20,6 @@ What the SQL files can read:
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,7 +29,7 @@ import duckdb
 import pyarrow as pa
 from pyiceberg.catalog import Catalog
 
-from lake.applier.assembly import ChangeEvent, SourceTransaction
+from lake.applier.assembly import ChangeEvent, SourceTransaction, image_text
 from lake.applier.checkpoint import Checkpoint
 from lake.duckdb_extensions import connect_duckdb
 from lake.tables import LakeNames
@@ -149,10 +148,6 @@ def event_table(events: Iterable[ChangeEvent]) -> pa.Table:
         ],
         schema=EVENT_SCHEMA,
     )
-
-
-def image_text(image: dict[str, Any] | None) -> str | None:
-    return None if image is None else json.dumps(image, ensure_ascii=False)
 
 
 def checkpoint_tables(checkpoint: Checkpoint) -> dict[str, pa.Table]:
