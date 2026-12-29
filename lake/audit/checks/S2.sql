@@ -6,8 +6,8 @@
 -- fails an account that only one side has. A balance is on the account's normal side.
 --
 -- Skips the degraded accounts: a part of their history is in quarantine, so silver cannot have the
--- source's balance. An account whose opening is in quarantine is in the checkpoint only, so the
--- account id is compared after the join, whichever side it comes from.
+-- source's balance. The id to skip is the joined one, whichever side it comes from: with the id of
+-- one side, which is NULL if only the other has the account, NOT IN would hide a missing account.
 WITH silver AS (
     SELECT a.id AS account_id,
            a.balance_minor AS cached,

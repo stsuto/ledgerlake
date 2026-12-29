@@ -204,11 +204,16 @@ def test_s2_skips_an_account_whose_deletion_is_in_quarantine() -> None:
     assert failed(by_name(audit)) == []
 
 
-def test_s2_still_checks_every_account_that_is_not_degraded() -> None:
-    at = checkpoint(7, {"EUR": Totals(157, 157)}, {1: 57, 2: 57, 3: 1})
+@pytest.mark.parametrize(
+    ("others", "offending"),
+    [({3: 1}, 3), ({3: 0, 4: 0}, 4), ({}, 3)],
+    ids=["another balance", "missing in silver", "missing in the source"],
+)
+def test_s2_still_checks_every_account_that_is_not_degraded(others: dict[int, int], offending: int) -> None:
+    at = checkpoint(7, {"EUR": Totals(157, 157)}, {1: 57, 2: 57} | others)
     results = by_name(run_audit(ACCOUNTS, ENTRIES, LINES, at, APPLIED, [ENTRY_C]))
     assert failed(results) == ["S2"]
-    assert [row["account_id"] for row in results["S2"].offending] == [3]
+    assert [row["account_id"] for row in results["S2"].offending] == [offending]
 
 
 # Merchant 2 was paid 80 from a capture of 100 that is in quarantine: its lines in silver say -80.
