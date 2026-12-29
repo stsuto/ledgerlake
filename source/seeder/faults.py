@@ -19,13 +19,34 @@ from datetime import UTC, datetime
 
 import psycopg
 
+from source.connection import APP, SourceSettings, connect
 from source.seeder import entries
 from source.seeder.entries import CAPTURE, FAULT_KEY_PREFIX, Line, PlatformAccounts
 from source.seeder.money import CREDIT, DEBIT, balance_change
-from source.seeder.posting import Outcome, open_merchant_account, post_entry
+from source.seeder.posting import Outcome, load_platform_accounts, open_merchant_account, post_entry
 
 # An account id that never exists: ids are generated from 1 upwards.
 MISSING_ACCOUNT_ID = -1
+
+UNBALANCED = "unbalanced"
+MISSING_ACCOUNT = "missing-account"
+MISSING_COUNTERS = "missing-counters"
+FAULTS = (UNBALANCED, MISSING_ACCOUNT, MISSING_COUNTERS)
+
+
+def inject(settings: SourceSettings, fault: str) -> uuid.UUID:
+    """Write one fault, on two new fault merchants in EUR. Returns the id of the broken entry."""
+    with connect(settings, APP) as app, connect(settings, settings.superuser) as superuser:
+        platform = load_platform_accounts(app)["EUR"]
+        first = open_fault_merchant(app, platform, 10_000)
+        second = open_fault_merchant(app, platform, 10_000)
+        if fault == UNBALANCED:
+            return inject_unbalanced_entry(superuser, "EUR", first, second, 100, 90)
+        if fault == MISSING_ACCOUNT:
+            return inject_line_on_missing_account(superuser, "EUR", first, 50)
+        if fault == MISSING_COUNTERS:
+            return inject_missing_counter_updates(app, "EUR", first, second, 300)
+        raise ValueError(f"unknown fault {fault!r}")
 
 
 def open_fault_merchant(app_conn: psycopg.Connection, platform: PlatformAccounts, capture_minor: int) -> int:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -12,9 +13,12 @@ from pyiceberg.exceptions import CommitFailedException
 
 from lake import cli, stack
 from lake.applier import run as cli_run
+from lake.applier.assembly import SourceTransaction
 from lake.applier.checkpoint import CheckpointNotCaptured, LedgerBusy
 from lake.applier.lock import AnotherRunIsActive
 from lake.applier.publish import PublishRejected
+from lake.applier.quarantine import Rejected
+from lake.applier.resolve import Resolution, ResolveRefused
 
 
 @pytest.fixture
@@ -124,3 +128,69 @@ def test_the_stack_commands_reach_the_stack(monkeypatch: pytest.MonkeyPatch) -> 
         assert cli.main(["dev", *args]) == 0
     options = {"seed": 7, "connections": 4, "operations": 3, "merchants": 5}
     assert done == [("up", "settings"), ("down", "settings"), ("seed", options)]
+
+
+def test_a_published_run_names_what_it_quarantined(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rejected = Rejected(SourceTransaction(812, 1, ()), "C3", "no such account")
+    monkeypatch.setattr(cli, "load_lake_settings", lambda: None)
+    monkeypatch.setattr(cli, "connect_catalog", lambda _: None)
+    for outcome, words in (
+        (cli_run.Outcome.PUBLISHED, "quarantined source transaction 812 (C3): no such account"),
+        (cli_run.Outcome.BLOCKED, "would quarantine source transaction 812 (C3): no such account"),
+    ):
+        result = cli_run.RunResult("id", outcome, 3, quarantined=(rejected,), report=Path("report.md"))
+        monkeypatch.setattr(cli, "run", lambda *_, result=result, **__: result)
+        cli.main(["run"])
+        output = capsys.readouterr().out
+        assert f"  {words}\n" in output
+        assert "incident report: report.md" in output
+
+
+def test_resolve_says_what_the_transaction_holds(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    asked: list[tuple[int, str]] = []
+
+    def resolve(_catalog: Any, _names: Any, _source: Any, source_tx: int, reason: str) -> Resolution:
+        asked.append((source_tx, reason))
+        return Resolution(source_tx, {"journal_lines c": 2}, ["fault:unbalanced:1"])
+
+    monkeypatch.setattr(cli, "connect_catalog", lambda _: None)
+    monkeypatch.setattr(cli, "resolve", resolve)
+    assert cli.main(["resolve", "--source-tx", "812", "--reason", "why"]) == 0
+    assert asked == [(812, "why")]
+    output = capsys.readouterr().out
+    assert "journal_lines c" in output
+    assert "entry fault:unbalanced:1" in output
+
+
+@pytest.mark.parametrize(
+    "error", [ResolveRefused("not waiting"), AnotherRunIsActive("a run"), psycopg.OperationalError("gone")]
+)
+def test_a_refused_resolve_is_a_message_and_exits_non_zero(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], error: Exception
+) -> None:
+    def refuse(*_: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(cli, "connect_catalog", lambda _: None)
+    monkeypatch.setattr(cli, "resolve", refuse)
+    assert cli.main(["resolve", "--source-tx", "1", "--reason", "why"]) == 1
+    assert str(error) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("args", [["--source-tx", "1"], ["--reason", "why"], ["--source-tx", "x"]])
+def test_resolve_needs_an_id_and_a_reason(args: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["resolve", *args])
+
+
+@pytest.mark.parametrize("kind", ["unbalanced", "missing-account", "missing-counters", "redelivery"])
+def test_every_fault_has_a_command(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    done: list[str] = []
+    monkeypatch.setattr(cli, "load_stack_settings", lambda: None)
+    monkeypatch.setattr(stack, "fault", lambda _, kind: done.append(kind))
+    assert cli.main(["dev", "fault", kind]) == 0
+    assert done == [kind]
