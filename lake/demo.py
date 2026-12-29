@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -26,7 +27,6 @@ from lake.applier.resolve import resolutions
 from lake.applier.run_records import BLOCKED, COMPLETE, Record, complete_runs, latest_cursor, records
 from lake.bronze.progress import wait_until_bronze_has_every_message
 from lake.catalog import connect_catalog
-from lake.query import connect_lake
 from lake.settings import REPO_ROOT, StackSettings
 from lake.tables import LakeNames
 from source.connection import APP, RUN, connect
@@ -71,12 +71,13 @@ def delivered_twice(settings: StackSettings, catalog: Catalog) -> Record:
     """Returns the record of its first run, which scenario 5 goes back to."""
     command("dev", "seed", "--operations", "10")
     # The copies are made from what is in Kafka, so the traffic has to be there first.
+    say("Wait until all of it is in bronze, and then send every message again:")
     wait_until_captured(settings, catalog)
     command("dev", "fault", "redelivery")
     wait_until_bronze_has_every_message(settings.lake.kafka_bootstrap, catalog)
     copies = copies_in_bronze(catalog)
-    expect(min(copies.values()) >= 2, "bronze holds every change at least twice")
-    print(f"  bronze: {copies.total()} rows for {len(copies)} changes")
+    fact = f"bronze holds every change at least twice: {copies.total()} rows for {len(copies)} changes"
+    expect(min(copies.values()) >= 2, fact)
 
     command("run")
     record = last_record(catalog, COMPLETE)
@@ -86,6 +87,8 @@ def delivered_twice(settings: StackSettings, catalog: Catalog) -> Record:
     before = main_snapshots(catalog)
     command("dev", "fault", "redelivery")
     wait_until_bronze_has_every_message(settings.lake.kafka_bootstrap, catalog)
+    more = copies_in_bronze(catalog)
+    expect(all(more[change] > copies[change] for change in copies), "bronze has got more copies of each")
     command("run")
     last_record(catalog, COMPLETE)
     expect(main_snapshots(catalog) == before, "no silver table has moved")
@@ -167,26 +170,22 @@ def malformed_row(settings: StackSettings, catalog: Catalog) -> None:
 
 def query_the_past(settings: StackSettings, catalog: Catalog, first_run: Record) -> None:
     say("What is published now:")
-    command("query", BALANCES.format(at=""))
+    now = balances_shown(command("query", BALANCES.format(at="")))
     snapshot = first_run["lines_snapshot_id"]
     say(f"And after the first run of this demo, whose lines are snapshot {snapshot}:")
-    command("query", BALANCES.format(at=f" AT (VERSION => {snapshot})"))
+    then = balances_shown(command("query", BALANCES.format(at=f" AT (VERSION => {snapshot})")))
 
-    then = balances_at(settings, snapshot)
-    now = balances_at(settings, records(catalog, NAMES)[-1]["lines_snapshot_id"])
+    # The numbers on the screen are the ones compared, and not others that are read for the purpose.
     expect(then != now, "the balances have changed since")
-    # What Postgres said at that run: the run wrote it into its checkpoint.
-    with connect(settings.source, RUN) as conn:
-        row = conn.execute(
-            "SELECT balances FROM source_checkpoints WHERE id = %s", (first_run["checkpoint_id"],)
-        ).fetchone()
-    assert row is not None
-    degraded = set(json.loads(first_run["degraded_accounts"]))
-    source = {int(account): balance for account, balance in row[0].items() if int(account) not in degraded}
-    expect(
-        all(then.get(account, 0) == balance for account, balance in source.items()),
-        f"the {len(source)} balances of then are those that Postgres had at that run",
-    )
+    for run, shown, words in (
+        (records(catalog, NAMES)[-1], now, "now"),
+        (first_run, then, "of then"),
+    ):
+        source = balances_at_checkpoint(settings, run)
+        expect(
+            all(shown.get(code, 0) == balance for code, balance in source.items()),
+            f"the {len(source)} balances {words} are those that Postgres had at that run",
+        )
 
 
 # --- what the scenarios share
@@ -285,13 +284,18 @@ def silver_is_the_source(settings: StackSettings, catalog: Catalog) -> None:
             expect(sorted(map(str, ids)) == sorted(source - in_quarantine), fact)
 
 
-def balances_at(settings: StackSettings, lines_snapshot_id: int) -> dict[int, int]:
-    """The balance of every account that has a line in the snapshot."""
-    with connect_lake(settings.lake) as conn:
+def balances_shown(output: str) -> dict[str, int]:
+    """The rows of the table that the query in BALANCES has printed."""
+    return {code: int(balance) for code, balance in re.findall(r"│ (\w+) +│ +(-?\d+) │", output)}
+
+
+def balances_at_checkpoint(settings: StackSettings, run: Record) -> dict[str, int]:
+    """What Postgres said at that run about the same accounts: the run wrote it into its checkpoint.
+    Without degraded accounts, whose entries silver does not have."""
+    with connect(settings.source, RUN) as conn:
         rows = conn.execute(
-            "SELECT a.id, CAST(sum(CASE WHEN l.side = a.normal_side THEN l.amount_minor "
-            "ELSE -l.amount_minor END) AS BIGINT) "
-            f"FROM silver.journal_lines AS l AT (VERSION => {lines_snapshot_id}) "
-            "JOIN silver.accounts AS a ON a.id = l.account_id GROUP BY a.id"
+            "SELECT a.code, (c.balances ->> a.id::text)::bigint FROM source_checkpoints c, accounts a "
+            "WHERE c.id = %s AND a.merchant_id IS NULL AND a.currency = 'EUR' AND a.id <> ALL(%s)",
+            (run["checkpoint_id"], json.loads(run["degraded_accounts"])),
         ).fetchall()
     return dict(rows)
