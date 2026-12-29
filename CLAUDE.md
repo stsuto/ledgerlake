@@ -13,13 +13,13 @@ It is a portfolio and learning project. Two consequences:
 
 ## Current state
 
-Milestones 0, 1 and 2 are done and checked in (`docs/checkins/M0.md`, `M1.md` and `M2.md`, with the owner's answers in the `-answers.md` file next to each). `SPEC.md` is at version 0.7. ADR-0001 holds the pinned versions and what the spike found, ADR-0003 the development tools and the schema setup, ADR-0004 the seeder, ADR-0005 the stack and `dev up`, ADR-0006 the bronze writer, ADR-0007 the assembly of source transactions, ADR-0008 the run.
+Milestones 0, 1, 2 and 3a are done and checked in (`docs/checkins/M0.md`, `M1.md`, `M2.md` and `M3a.md`, with the owner's answers in the `-answers.md` file next to each). `SPEC.md` is at version 0.8. ADR-0001 holds the pinned versions and what the spike found, ADR-0003 the development tools and the schema setup, ADR-0004 the seeder, ADR-0005 the stack and `dev up`, ADR-0006 the bronze writer, ADR-0007 the assembly of source transactions, ADR-0008 the run, ADR-0009 the checkpoint and the comparison with the source, ADR-0010 the lock and the recovery.
 
-What exists: the source schema and the seeder in `source/`; the compose stack with `dev up`, `dev seed` and `dev down` in `lake/stack.py`; `ledgerlake init` in `lake/setup.py`; the bronze writer in `lake/bronze/`; `ledgerlake run` in `lake/applier/`, with checks I1 and I8 in `lake/audit/`; and CI on GitHub (`stsuto/ledgerlake`, public) with three jobs, one of which starts the whole stack. The spike is deleted and is in the history.
+What exists: the source schema and the seeder in `source/`; the compose stack with `dev up`, `dev seed` and `dev down` in `lake/stack.py`; `ledgerlake init` in `lake/setup.py`; the bronze writer in `lake/bronze/`; `ledgerlake run` in `lake/applier/`, with its lock, checkpoint and recovery, and checks C5, I1, I8, S1 and S2 in `lake/audit/`; and CI on GitHub (`stsuto/ledgerlake`, public) with three jobs, one of which starts the whole stack. The spike is deleted and is in the history.
 
-Not there yet, and stated in `M2.md`: the checkpoint, the run's lock, the `publishing` state and the recovery (3a); the other checks, quarantine, `resolve` and incident reports (3b).
+Not there yet, and stated in `M3a.md`: the other ten checks, quarantine, `resolve` and incident reports (3b).
 
-The next task is milestone 3a, checkpoint and recovery. It starts when the owner asks for it (see `KICKOFF.md`, "one prompt per milestone"). Until then, write no project code and start no containers other than the ones the tests start.
+The owner asked for milestone 3b, the audit gate, on 2026-12-29. When `docs/checkins/M3b.md` exists, 3b is waiting for the owner's reply: write no project code and start no containers other than the ones the tests start. Milestone 4 starts when the owner asks for it (see `KICKOFF.md`, "one prompt per milestone").
 
 ## Stack (decided in SPEC.md; do not substitute)
 
