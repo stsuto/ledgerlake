@@ -2,7 +2,7 @@
 
 Commit: `5141eb4`. Date: 2026-12-29. Verifier: signed off at `548f8e9`, on its third pass. It has not seen the three commits after that: its own last test file, one small fix (`a6009b4`, the last row of the table in section 3), and a repair of one of my tests (`5141eb4`).
 
-All fifteen checks run. A source transaction with a broken row goes to quarantine and the rest is published. A failed check blocks the run, writes an incident report, and `ledgerlake resolve` clears what a person decides to clear. There are 968 tests, and all pass on this machine; section 5 says how the last run went. **Nothing is pushed, so CI on Linux has not seen this milestone.** Question 1.
+All fifteen checks run. A source transaction with a broken row goes to quarantine and the rest is published. A failed check blocks the run, writes an incident report, and `ledgerlake resolve` clears what a person decides to clear. There are 968 tests, and all pass on this machine; section 5 says how the last run went. All of them pass on Linux too, in CI at `ffbe5a2` ([run 52496971579](https://github.com/stsuto/ledgerlake/actions/runs/52496971579)), which ran after this note was first written.
 
 ## 1. Not done, shortcuts and known gaps
 
@@ -21,8 +21,8 @@ Weaker than it could be:
 - **The run is one function of about 125 lines** (`_apply` in `lake/applier/run.py`). It reads from top to bottom in the order of the spec.
 - **The queries in a report are long,** up to 80 lines for S2, because each is the check itself with its inputs in front.
 - **A run that is blocked for another reason than a check writes no report:** a lost lock, a rejected publish, a snapshot-read event. The run record has the reason.
-- **Only one command of a report has been run in bash,** in Git Bash on Windows. The tests run one on Linux too, once CI sees them.
-- **The stack tests need two stacks,** about 2.5 GiB, because a quarantine cannot be undone and most tests compare silver with the source row for row. The stack job in CI will be slower. Its limit is 30 minutes, and I have not measured it there.
+- **Only one command of a report has been run in bash,** in Git Bash on Windows. A test runs one on Linux too, in CI.
+- **The stack tests need two stacks,** about 2.5 GiB, because a quarantine cannot be undone and most tests compare silver with the source row for row. The stack job in CI took 11.5 minutes; its limit is 30.
 - **`dev down` leaves images behind,** as before: one of the bronze writer for each version of `lake/` and `source/`.
 - **CLAUDE.md and KICKOFF.md still describe the state before this milestone.** I left them for your answer.
 
@@ -115,6 +115,6 @@ The first of these publishes and says `quarantined source transaction ... (resol
 
 ## 8. Questions for you
 
-1. **May I push `main`, so that CI runs on Linux?** Suggested answer: yes.
+1. **May I push `main`, so that CI runs on Linux?** Answered on 2026-12-29: yes. Pushed, and CI is green.
 2. **Should `resolve` show what a transaction holds and ask before it writes?** Suggested answer: yes, as a small change at the start of milestone 4: without `--yes` it only shows the transaction. It would have stopped the verifier's mistake.
 3. **May I update "Current state" in CLAUDE.md and the status in KICKOFF.md when you accept this check-in?** Suggested answer: yes, as before.
