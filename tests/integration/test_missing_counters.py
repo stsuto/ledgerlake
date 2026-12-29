@@ -32,6 +32,7 @@ def test_missing_counter_updates_block_the_run_and_can_be_resolved(fault_stack: 
         "S2": True,
     }
 
-    ledgerlake(fault_stack, "resolve", "--source-tx", str(source_tx), "--reason", "counters missing")
+    clear = ("resolve", "--source-tx", str(source_tx), "--reason", "counters missing", "--yes")
+    ledgerlake(fault_stack, *clear)
     ledgerlake(fault_stack, "run")
     assert json.loads(records(catalog, NAMES)[-1]["quarantined_source_txs"]) == [source_tx]

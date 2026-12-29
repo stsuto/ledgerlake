@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 
+from lake.applier.resolve import resolutions
 from lake.applier.run_records import records
 from lake.catalog import connect_catalog
 from lake.query import connect_lake, query
@@ -69,8 +70,17 @@ def test_an_unbalanced_entry_blocks_until_it_is_resolved(fault_stack: StackSetti
         ("9710", "9800"),
     ]
 
-    output = ledgerlake(fault_stack, "resolve", "--source-tx", str(source_tx), "--reason", "scenario 3")
+    # Without --yes the command only shows the transaction: its key, its amounts and its balances.
+    clear = ("resolve", "--source-tx", str(source_tx), "--reason", "scenario 3")
+    output = ledgerlake(fault_stack, *clear)
+    assert "Nothing was written" in output
     assert f"fault:unbalanced:{entry_id}" in output
+    assert {"100", "90", "9710", "9610", "9800"} <= set(output.split())
+    assert source_tx not in {resolved for resolved, _ in resolutions(catalog, NAMES)}
+
+    output = ledgerlake(fault_stack, *clear, "--yes")
+    assert f"fault:unbalanced:{entry_id}" in output
+    assert source_tx in {resolved for resolved, _ in resolutions(catalog, NAMES)}
     assert main_snapshots(catalog, NAMES) == before  # `resolve` itself publishes nothing
 
     output = ledgerlake(fault_stack, "run")

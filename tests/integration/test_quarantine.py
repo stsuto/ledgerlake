@@ -323,3 +323,26 @@ def test_a_transaction_is_resolved_once_and_with_a_reason(
     with pytest.raises(ResolveRefused, match="resolved already"):
         resolve(catalog, names, recorded.settings, source_tx, "second")
     assert resolutions(catalog, names) == {(source_tx, end_lsn(rows, source_tx)): "first"}
+
+
+def test_looking_at_a_transaction_writes_nothing_and_refuses_what_resolve_refuses(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource
+) -> None:
+    rows = bronze_rows()
+    recorded.commit(rows)
+    fill_bronze(catalog, names, rows)
+    source_tx = posted_transactions(rows)[0]
+
+    looked = resolve(catalog, names, recorded.settings, source_tx, "why", write=False)
+
+    assert catalog.load_table(names.resolutions).current_snapshot() is None
+    assert looked.changes["journal_entries c"] == 1
+    # So a person who may look may also write: nothing new is refused with --yes.
+    for bad_tx, reason in ((999_999_999, "why"), (source_tx, " ")):
+        with pytest.raises(ResolveRefused):
+            resolve(catalog, names, recorded.settings, bad_tx, reason, write=False)
+    with run_lock(recorded.settings), pytest.raises(AnotherRunIsActive):
+        resolve(catalog, names, recorded.settings, source_tx, "why", write=False)
+    assert resolve(catalog, names, recorded.settings, source_tx, "why") == looked
+    with pytest.raises(ResolveRefused, match="resolved already"):
+        resolve(catalog, names, recorded.settings, source_tx, "why", write=False)

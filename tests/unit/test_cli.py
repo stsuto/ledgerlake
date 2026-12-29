@@ -149,23 +149,56 @@ def test_a_published_run_names_what_it_quarantined(
         assert "incident report: report.md" in output
 
 
-def test_resolve_says_what_the_transaction_holds(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    asked: list[tuple[int, str]] = []
+@pytest.fixture
+def resolve_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, str, bool]]:
+    """What the command asks of `resolve`: the id, the reason, and whether it may write."""
+    asked: list[tuple[int, str, bool]] = []
 
-    def resolve(_catalog: Any, _names: Any, _source: Any, source_tx: int, reason: str) -> Resolution:
-        asked.append((source_tx, reason))
+    def resolve(*args: Any, write: bool) -> Resolution:
+        source_tx, reason = args[3:]
+        asked.append((source_tx, reason, write))
         return Resolution(source_tx, {"journal_lines c": 2}, ["fault:unbalanced:1"])
 
     monkeypatch.setattr(cli, "load_stack_settings", lambda: SimpleNamespace(lake=None, source=None))
     monkeypatch.setattr(cli, "connect_catalog", lambda _: None)
     monkeypatch.setattr(cli, "resolve", resolve)
-    assert cli.main(["resolve", "--source-tx", "812", "--reason", "why"]) == 0
-    assert asked == [(812, "why")]
+    monkeypatch.setattr(cli, "show_transaction", lambda _settings, source_tx: print(f"rows of {source_tx}"))
+    return asked
+
+
+def test_resolve_with_yes_writes_and_says_what_the_transaction_holds(
+    resolve_calls: list[tuple[int, str, bool]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["resolve", "--source-tx", "812", "--reason", "why", "--yes"]) == 0
+    assert resolve_calls == [(812, "why", True)]
     output = capsys.readouterr().out
+    assert "source transaction 812 is resolved" in output
     assert "journal_lines c" in output
     assert "entry with business key 'fault:unbalanced:1'" in output
+
+
+def test_resolve_without_yes_shows_the_transaction_and_the_command_that_writes(
+    resolve_calls: list[tuple[int, str, bool]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["resolve", "--source-tx", "812", "--reason", "sent by mistake"]) == 0
+    assert resolve_calls == [(812, "sent by mistake", False)]
+    output = capsys.readouterr().out
+    assert "is resolved" not in output
+    assert "Nothing was written" in output
+    assert "entry with business key 'fault:unbalanced:1'" in output
+    assert "rows of 812" in output
+    assert 'uv run ledgerlake resolve --source-tx 812 --reason "sent by mistake" --yes\n' in output
+
+
+@pytest.mark.parametrize("reason", ['a "quoted" word', "costs $5", "a `tick`", "50%", "a\\b", "wow!"])
+def test_a_reason_that_a_shell_would_change_is_not_put_into_a_command(
+    resolve_calls: list[tuple[int, str, bool]], capsys: pytest.CaptureFixture[str], reason: str
+) -> None:
+    """The command is there to be copied, and a shell must not read anything else in it."""
+    assert cli.main(["resolve", "--source-tx", "812", "--reason", reason]) == 0
+    output = capsys.readouterr().out
+    assert reason not in output
+    assert "the same command again, with --yes at its end" in output
 
 
 @pytest.mark.parametrize(
@@ -174,14 +207,15 @@ def test_resolve_says_what_the_transaction_holds(
 def test_a_refused_resolve_is_a_message_and_exits_non_zero(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], error: Exception
 ) -> None:
-    def refuse(*_: Any) -> None:
+    def refuse(*_: Any, **__: Any) -> None:
         raise error
 
     monkeypatch.setattr(cli, "load_stack_settings", lambda: SimpleNamespace(lake=None, source=None))
     monkeypatch.setattr(cli, "connect_catalog", lambda _: None)
     monkeypatch.setattr(cli, "resolve", refuse)
-    assert cli.main(["resolve", "--source-tx", "1", "--reason", "why"]) == 1
-    assert str(error) in capsys.readouterr().out
+    for args in ([], ["--yes"]):
+        assert cli.main(["resolve", "--source-tx", "1", "--reason", "why", *args]) == 1
+        assert str(error) in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("args", [["--source-tx", "1"], ["--reason", "why"], ["--source-tx", "x"]])

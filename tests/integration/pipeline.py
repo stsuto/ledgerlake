@@ -40,6 +40,7 @@ def ledgerlake(settings: StackSettings, *args: str, exit_code: int = 0) -> str:
         env={**os.environ, **settings.env},
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert result.returncode == exit_code, result.stdout + result.stderr
