@@ -1,8 +1,8 @@
 # Ledger-to-lakehouse: project spec
 
-Spec version 0.9 · 2026-12-29 · this file is the source of truth for the repo
+Spec version 0.10 · 2026-12-29 · this file is the source of truth for the repo
 
-Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. Version 0.7 adds the command `ledgerlake query`, from `docs/checkins/M2-answers.md`. Version 0.8 fills gaps that milestone 3a found: which unfinished publish a run recovers, how a publish is closed exactly once, where C5 runs and what it covers, and that every run applies at least its own checkpoint. Version 0.9 fills gaps that milestone 3b found: C4 runs before the row contracts and before anything is written, how a changed row counts in a quarantined transaction, what `resolve` refuses, which failures it can clear, and the command `dev fault`. No acceptance criterion changed in any of the four.
+Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. Version 0.7 adds the command `ledgerlake query`, from `docs/checkins/M2-answers.md`. Version 0.8 fills gaps that milestone 3a found: which unfinished publish a run recovers, how a publish is closed exactly once, where C5 runs and what it covers, and that every run applies at least its own checkpoint. Version 0.9 fills gaps that milestone 3b found: C4 runs before the row contracts and before anything is written, how a changed row counts in a quarantined transaction, what `resolve` refuses, which failures it can clear, and the command `dev fault`. No acceptance criterion changed in any of the four. Version 0.10 adds the option `--yes` to `resolve`, from `docs/checkins/M3b-answers.md`.
 
 ## Summary and goals
 
@@ -89,7 +89,7 @@ The code splits into four Python packages in one repo: `source` (the schema and 
 | `uv run ledgerlake dev lint` | Runs ruff and mypy |
 | `uv run ledgerlake init` | Creates the lake tables |
 | `uv run ledgerlake run` | One applier and audit run |
-| `uv run ledgerlake resolve` | Clears a blocked source transaction |
+| `uv run ledgerlake resolve` | Clears a blocked source transaction. From milestone 4 on, it only shows the transaction unless `--yes` is given |
 | `uv run ledgerlake migrate` | Applies an additive schema change to silver. Built in milestone 5 |
 | `uv run ledgerlake query` | Runs one SQL query on the published tables and prints the result. Built in milestone 4; until then `python -m lake.query` does it |
 
@@ -324,6 +324,7 @@ The command appends to `ops.resolutions`. Later runs move resolved transactions 
 - It refuses a transaction id that has no END marker in bronze above the cursor, so a mistyped id cannot quarantine some later transaction. The resolution stores the marker’s `lsn` next to the id, because Postgres uses its transaction ids again after 2^32 transactions.
 - It holds the run’s advisory lock while it looks and writes, so no run can move the cursor in between. If a run is active, it refuses.
 - It refuses while a publish is unfinished: that publish may hold the transaction. The next `ledgerlake run` finishes it.
+- Built in milestone 4: without `--yes` it shows what the transaction holds, writes nothing, and names the command that would. With `--yes` it writes. A resolution cannot be taken back, and a mistyped id can be the id of another transaction that is waiting. The command in the incident report comes without `--yes`, so that a person sees the transaction first. Until then the command writes at once.
 
 The incident report says for each failed check whether `resolve` can clear it, and names the source transactions to resolve:
 
@@ -524,6 +525,7 @@ The MVP is milestones 0 to 4, built in order, with milestone 3 in two parts. Eac
   - scenarios 1, 3 and 4 pass.
 - **Milestone 4, demo and README.** Done when:
   - `uv run ledgerlake dev demo` plays scenarios 1 to 5 on a clean clone;
+  - `resolve` writes nothing without `--yes`;
   - scenario 5 passes;
   - the README has the diagram, a demo GIF, a quickstart that works in PowerShell and the known limits listed below;
   - every component has its ADRs and study note.
