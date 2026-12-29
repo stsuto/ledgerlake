@@ -2,7 +2,8 @@
 
     uv run ledgerlake query "SELECT code, currency, balance_minor FROM silver.accounts"
 
-`uv run python -m lake.query "..."` does the same; the incident reports use it. Reads `main`, so it shows what a run has published and nothing that is still on a branch.
+`uv run python -m lake.query "..."` does the same; the incident reports use it. Both read `main`, so
+they show what a run has published and nothing that is still on a branch.
 """
 
 from __future__ import annotations

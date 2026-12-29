@@ -3,8 +3,8 @@
 Every developer command is `uv run ledgerlake dev ...`, so that the same line works in
 PowerShell and on Linux CI. There is no Makefile.
 
-`dev up`, `dev seed`, `dev fault` and `dev down` run the stack; `init`, `run`, `resolve` and `query`
-are the lake's own steps.
+`dev up`, `dev seed`, `dev fault`, `dev demo` and `dev down` run the stack; `init`, `run`, `resolve`
+and `query` are the lake's own steps.
 """
 
 from __future__ import annotations
@@ -18,8 +18,8 @@ from collections.abc import Sequence
 import psycopg
 from pyiceberg.exceptions import CommitFailedException
 
+from lake import demo, stack
 from lake import setup as lake_setup
-from lake import stack
 from lake.applier.checkpoint import TIMEOUT_SECONDS, CheckpointNotCaptured, LedgerBusy
 from lake.applier.contracts import shown
 from lake.applier.lock import AnotherRunIsActive
@@ -42,8 +42,7 @@ COMPOSE_BACKED_LAYERS = ("tests/integration", "tests/scenarios")
 PLAIN_REASON = re.compile(r"[\w .,:;()/#+-]+", re.ASCII)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    use_utf8()
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ledgerlake")
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -55,6 +54,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     test.add_argument("pytest_args", nargs="*", help="passed on to pytest, after `--`")
 
     dev_commands.add_parser("up", help="start the stack and set it up; can be run again")
+    dev_commands.add_parser("demo", help="start the stack and play the five failure scenarios")
     dev_commands.add_parser("down", help="stop the stack and delete all its volumes")
     seed = dev_commands.add_parser("seed", help="write traffic to the source")
     seed.add_argument("--seed", type=int, help="repeat the plan of an earlier run; random if left out")
@@ -85,7 +85,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     query_command = commands.add_parser("query", help="one SQL query on the published tables; cannot write")
     query_command.add_argument("sql", help='for example "SELECT count(*) FROM silver.journal_lines"')
 
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    use_utf8()
+    args = build_parser().parse_args(argv)
     if args.command == "init":
         lake_setup.init(load_stack_settings())
         return 0
@@ -99,6 +104,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return lint()
     if args.dev_command == "test":
         return run_tests(fast=args.fast, pytest_args=args.pytest_args)
+    if args.dev_command == "demo":
+        return play_demo()
     if args.dev_command == "up":
         stack.up(load_stack_settings())
     elif args.dev_command == "down":
@@ -193,6 +200,17 @@ def show_transaction(settings: StackSettings, source_tx: int) -> None:
     """Its amounts and balances, as a table: the numbers by which a person decides."""
     with connect_lake(settings.lake) as conn:
         print(query(conn, transaction_query(LakeNames(), source_tx)))
+
+
+def play_demo() -> int:
+    try:
+        demo.play(load_stack_settings())
+    except (demo.DemoStopped, TimeoutError, CheckpointNotCaptured, LedgerBusy, AnotherRunIsActive) as error:
+        print(f"\ndemo stopped: {error}")
+        print("If the stack held a blocked source transaction before, start from an empty one:")
+        print("`uv run ledgerlake dev down`, then the demo again.")
+        return 1
+    return 0
 
 
 def lint() -> int:

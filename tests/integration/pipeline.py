@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
@@ -10,16 +9,14 @@ import time
 import uuid
 from typing import Any
 
-from confluent_kafka import Consumer, TopicPartition
 from pyiceberg.catalog import Catalog
 
 from lake.applier.assembly import assemble
 from lake.applier.bronze_reader import pending_rows
 from lake.applier.run_records import latest_cursor
-from lake.bronze.writer import OFFSETS_PROPERTY, partition_key
+from lake.bronze import progress
 from lake.settings import REPO_ROOT, StackSettings
 from lake.tables import LakeNames
-from lake.topics import TOPICS
 from source.connection import APP, RUN, connect
 from tests.integration.lakes import published
 
@@ -78,21 +75,7 @@ def wait_until_in_bronze(catalog: Catalog, source_tx_id: int) -> None:
 
 def wait_until_bronze_has_every_message(settings: StackSettings, catalog: Catalog) -> None:
     """Every message that is in Kafka now. For messages that no source transaction stands behind."""
-    consumer = Consumer({"bootstrap.servers": settings.lake.kafka_bootstrap, "group.id": "tests"})
-    ends = {
-        partition_key(topic, 0): consumer.get_watermark_offsets(TopicPartition(topic, 0), timeout=30)[1]
-        for topic in TOPICS
-    }
-    consumer.close()
-    deadline = time.monotonic() + TIMEOUT_SECONDS
-    while time.monotonic() < deadline:
-        snapshot = catalog.load_table(LakeNames().bronze_events).current_snapshot()
-        if snapshot is not None and snapshot.summary is not None:
-            offsets = json.loads(snapshot.summary.additional_properties[OFFSETS_PROPERTY])
-            if all(offsets[partition] >= end for partition, end in ends.items()):
-                return
-        time.sleep(0.5)
-    raise TimeoutError(f"bronze did not get to {ends} in {TIMEOUT_SECONDS} s")
+    progress.wait_until_bronze_has_every_message(settings.lake.kafka_bootstrap, catalog)
 
 
 def source_rows(settings: StackSettings, table: str) -> list[dict[str, Any]]:
