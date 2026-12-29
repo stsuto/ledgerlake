@@ -82,7 +82,7 @@ def check(accounts: Rows, entries: Rows, lines: Rows, at: Checkpoint = CHECKPOIN
             "journal_lines": arrow_table(SILVER_LINES, lines),
         },
         at,
-    )
+    ).checks
     return {result.check: result for result in results}
 
 

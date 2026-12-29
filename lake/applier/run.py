@@ -126,7 +126,7 @@ def _apply(catalog: Catalog, names: LakeNames, conn: psycopg.Connection, timeout
 
     # Write to a branch of each table, and audit exactly the snapshots that would be published.
     targets = write_branches(catalog, names, run_id, rows)
-    checks = audit(catalog, names, targets, checkpoint)
+    checks = audit(catalog, names, targets, checkpoint, captured.transactions, []).checks
     found |= {"targets": targets, "checks": checks}
     failed = [check.check for check in checks if not check.passed]
     if failed:

@@ -71,7 +71,7 @@ def assemble(rows: Iterable[Mapping[str, Any]], cursor: int) -> list[SourceTrans
     events: dict[int, dict[tuple[str, str | None, int], ChangeEvent]] = defaultdict(dict)
     for row in changes:
         if row["source_tx_id"] in pending:
-            events[row["source_tx_id"]][row["source_table"], row["key"], row["lsn"]] = _change_event(row)
+            events[row["source_tx_id"]][row["source_table"], row["key"], row["lsn"]] = change_event(row)
 
     transactions: list[SourceTransaction] = []
     for end_lsn, marker in sorted(end_markers.items()):
@@ -91,7 +91,8 @@ def assemble(rows: Iterable[Mapping[str, Any]], cursor: int) -> list[SourceTrans
     return transactions
 
 
-def _change_event(row: Mapping[str, Any]) -> ChangeEvent:
+def change_event(row: Mapping[str, Any]) -> ChangeEvent:
+    """A row of `bronze.cdc_events`, or of `quarantine.rejected_events`, which has the same columns."""
     return ChangeEvent(
         source_table=row["source_table"],
         op=row["op"],

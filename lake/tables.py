@@ -43,6 +43,14 @@ class LakeNames:
         return f"ops{self.suffix}.audit_runs"
 
     @property
+    def rejected_events(self) -> str:
+        return f"quarantine{self.suffix}.rejected_events"
+
+    @property
+    def resolutions(self) -> str:
+        return f"ops{self.suffix}.resolutions"
+
+    @property
     def silver(self) -> tuple[str, str, str]:
         """The three published tables, in the fixed order in which a run publishes them."""
         return (self.silver_accounts, self.silver_entries, self.silver_lines)
@@ -100,8 +108,7 @@ SILVER_LINES = Schema(
 )
 
 # One row per state change of a run (SPEC.md, "Publishing"). The columns that hold a list or a
-# set of results are JSON text. Nothing is quarantined before milestone 3b, so those two columns
-# stay empty until then.
+# set of results are JSON text.
 AUDIT_RUNS = Schema(
     NestedField(1, "seq", LongType(), required=True),
     NestedField(2, "run_id", StringType(), required=True),
@@ -117,6 +124,32 @@ AUDIT_RUNS = Schema(
     NestedField(12, "degraded_accounts", StringType()),
     NestedField(13, "checkpoint_committed_at", TimestamptzType()),
     NestedField(14, "recorded_at", TimestamptzType(), required=True),
+)
+
+# One row per event of a source transaction that a run did not apply. The rows of a run count only
+# once that run is `complete`: a blocked run quarantines too, and the next one does it again.
+REJECTED_EVENTS = Schema(
+    NestedField(1, "run_id", StringType(), required=True),
+    NestedField(2, "source_tx_id", LongType(), required=True),
+    NestedField(3, "end_lsn", LongType(), required=True),  # of the transaction's END marker
+    NestedField(4, "rejected_by", StringType(), required=True),  # C1, C2, C3 or resolve
+    NestedField(5, "reason", StringType(), required=True),
+    NestedField(6, "source_table", StringType(), required=True),
+    NestedField(7, "op", StringType(), required=True),
+    NestedField(8, "lsn", LongType(), required=True),
+    NestedField(9, "key", StringType()),
+    NestedField(10, "before", StringType()),
+    NestedField(11, "after", StringType()),
+    NestedField(12, "rejected_at", TimestamptzType(), required=True),
+)
+
+# One row per `ledgerlake resolve`. The LSN is there because Postgres uses its transaction ids
+# again: id and LSN together name one source transaction for ever.
+RESOLUTIONS = Schema(
+    NestedField(1, "source_tx_id", LongType(), required=True),
+    NestedField(2, "end_lsn", LongType(), required=True),
+    NestedField(3, "reason", StringType(), required=True),
+    NestedField(4, "resolved_at", TimestamptzType(), required=True),
 )
 
 # PyIceberg retries a conflicting commit four times by default, on refreshed metadata. For bronze

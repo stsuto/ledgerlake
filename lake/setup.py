@@ -22,6 +22,8 @@ from lake.tables import (
     AUDIT_RUNS,
     BRONZE_EVENTS,
     NO_COMMIT_RETRIES,
+    REJECTED_EVENTS,
+    RESOLUTIONS,
     SILVER_ACCOUNTS,
     SILVER_ENTRIES,
     SILVER_LINES,
@@ -99,6 +101,8 @@ def create_tables(catalog: Catalog, names: LakeNames) -> None:
         names.silver_entries: SILVER_ENTRIES,
         names.silver_lines: SILVER_LINES,
         names.audit_runs: AUDIT_RUNS,
+        names.rejected_events: REJECTED_EVENTS,
+        names.resolutions: RESOLUTIONS,
     }
     for name, schema in tables.items():
         catalog.create_namespace_if_not_exists(name.split(".")[0])
