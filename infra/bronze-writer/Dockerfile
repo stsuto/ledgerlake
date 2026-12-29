@@ -9,5 +9,6 @@ COPY source ./source
 COPY lake ./lake
 RUN uv sync --locked --no-dev
 USER 1000:1000
-# The interpreter directly, not `uv run`: it is then process 1 and receives Docker's SIGTERM.
+# The interpreter directly, not `uv run`: the init that compose.yaml starts as process 1 then passes
+# Docker's SIGTERM on to the writer itself.
 CMD ["/app/.venv/bin/python", "-m", "lake.bronze.writer"]

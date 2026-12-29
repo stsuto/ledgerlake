@@ -53,7 +53,7 @@ Until now one malformed row stopped every run for good: `silver_rows` raised an 
 - Harder: a new nullable column on `accounts` passes C5, but an update that fills it blocks the run on C4. The spec says that only the three counters ever change.
 - An update that touches an account whose insert was rejected, and has no lines, is accepted. It refers to nothing, so C3 has no question to ask. Silver then gets the account from the update. The seeder never writes such a transaction.
 - JSON columns are read with Pydantic's parser, which stops at about 200 nested levels and at numbers of about 4300 digits. Postgres allows both, and such a row would be quarantined.
-- `validate` copies the two id sets for each transaction. That is fine at this size. With millions of entries it would have to add ids in place.
+- `validate` keeps the ids of all of silver's entries and accounts in memory. The first version copied both sets for each transaction; it now adds the ids in place.
 
 ## 5. How to break it
 

@@ -53,7 +53,7 @@ The spec fixes the seeder's write protocol, its four entry types and its three f
 - An error on one connection, a deadlock included, is raised by `run_traffic` after the other connections finish.
 - Harder: a failing property example cannot be replayed exactly, because the interleaving is not part of the example. The ledger queries in `tests/ledger_checks.py` name the offending rows instead.
 - Harder: the balance check comes before the key check, as the spec orders them. A repeated payout can therefore be reported as insufficient funds and not as a duplicate. Both write nothing.
-- `dev seed` is not wired to the command line yet. It needs the stack of milestone 2 to write to.
+- `dev seed` came with the stack, in milestone 2. In milestone 1 the seeder ran in tests only.
 
 ## 5. How to break it
 

@@ -14,7 +14,7 @@ CREATE TABLE source_checkpoints (
 );
 
 -- Full row images in the WAL, so that the `before` image of an update is complete. Without
--- this, an account update would carry only the primary key as its `before` image, and the
+-- this, an account update would arrive without its `before` image, and the
 -- lake could not check which columns changed (C4) or by how much (I7).
 ALTER TABLE accounts           REPLICA IDENTITY FULL;
 ALTER TABLE journal_entries    REPLICA IDENTITY FULL;

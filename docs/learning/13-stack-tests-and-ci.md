@@ -9,6 +9,7 @@ One command starts seven long-running containers on one machine, in an order tha
 | Command | Does |
 | --- | --- |
 | `dev up`, `dev down` | Start and set up the stack; remove it with all its data |
+| `dev demo` | `dev up`, then the five failure scenarios, each one checked (`lake/demo.py`, [ADR-0015](../adr/0015-the-demo-and-looking-at-the-lake.md)) |
 | `dev seed`, `dev fault` | Write traffic, or something broken |
 | `init`, `run`, `resolve`, `query` | The lake's own steps |
 | `dev lint`, `dev test` | The checks that CI runs too |

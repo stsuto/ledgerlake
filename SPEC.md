@@ -484,7 +484,7 @@ Crash tests stop the process at a named crash point in the code, switched on by 
 
 The journal tables cannot be emptied, so every test that writes to the source gets a fresh database.
 
-GitHub Actions runs three jobs on every pull request and on `main`: lint and types, then unit, property and source integration tests, then end-to-end and scenario tests. The README shows a badge for each job.
+GitHub Actions runs three jobs on every push to any branch and on every pull request: lint and types, then unit, property and source integration tests, then end-to-end and scenario tests. The README shows a badge for each job.
 
 ## Milestones and acceptance criteria
 
