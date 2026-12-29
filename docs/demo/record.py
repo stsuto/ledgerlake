@@ -14,26 +14,35 @@ Not part of the project's own code or its dependencies: uv installs Pillow for t
 """
 
 import argparse
+import io
+import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageColor, ImageDraw, ImageFont
 
 FOLDER = Path(__file__).resolve().parent
 TEXT, GIF = FOLDER / "demo.txt", FOLDER / "demo.gif"
 SHOWN = ("Scenario 3", "Scenario 5")
 COLUMNS, ROWS, FONT_SIZE = 122, 34, 14
 BACKGROUND, PLAIN = "#0d1117", "#c9d1d9"
+HEADING, COMMAND, GOOD, BAD = "#e3b341", "#79c0ff", "#56d364", "#ff7b72"
 
 
 def record() -> None:
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8")  # for the borders of the tables, on Windows
     started = time.monotonic()
+    # Of this script's own environment. uv would warn about it in the first line of the recording.
+    environment = {name: value for name, value in os.environ.items() if name != "VIRTUAL_ENV"}
     command = ["uv", "run", "ledgerlake", "dev", "demo"]
     with (
         subprocess.Popen(
             command,
             cwd=FOLDER.parent.parent,
+            env=environment,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             encoding="utf-8",
@@ -71,20 +80,35 @@ def pause(seconds: float, text: str) -> int:
 
 def color(text: str) -> str:
     if text.startswith("=== "):
-        return "#e3b341"
+        return HEADING
     if text.startswith("> "):
-        return "#79c0ff"
+        return COMMAND
     if text.startswith(("  ok:", "All five")):
-        return "#56d364"
+        return GOOD
     if ": blocked" in text or text.startswith("  failed checks"):
-        return "#ff7b72"
+        return BAD
     return PLAIN
+
+
+def one_palette() -> Image.Image:
+    """The same colors for every frame: each text color in 16 steps from the background, for the
+    edges of the letters. A palette chosen for each frame would drop a color that is rare in it."""
+    dark = ImageColor.getrgb(BACKGROUND)
+    values = []
+    for name in (PLAIN, HEADING, COMMAND, GOOD, BAD):
+        bright = ImageColor.getrgb(name)
+        for step in range(16):
+            values += [d + (b - d) * step // 15 for d, b in zip(dark, bright, strict=True)]
+    palette = Image.new("P", (1, 1))
+    palette.putpalette(values)
+    return palette
 
 
 def render(font_file: Path) -> None:
     font = ImageFont.truetype(str(font_file), FONT_SIZE)
-    left, top, right, bottom = font.getbbox("█")
+    _, top, _, bottom = font.getbbox("█")
     width, height = round(font.getlength("M")), round(bottom - top)
+    palette = one_palette()
     size = (COLUMNS * width + 20, ROWS * height + 20)
     screen: list[tuple[str, str]] = []
     frames, times = [], []
@@ -96,7 +120,7 @@ def render(font_file: Path) -> None:
         draw = ImageDraw.Draw(image)
         for row, (piece, fill) in enumerate(screen):
             draw.text((10, 10 + row * height), piece, font=font, fill=fill)
-        frames.append(image.quantize(colors=32, dither=Image.Dither.NONE))
+        frames.append(image.quantize(palette=palette, dither=Image.Dither.NONE))
         following = lines[number + 1][0] if number + 1 < len(lines) else at + 5
         times.append(5000 if number + 1 == len(lines) else pause(following - at, text))
     frames[0].save(GIF, save_all=True, append_images=frames[1:], duration=times, loop=0, optimize=True)
