@@ -11,6 +11,8 @@ from collections.abc import Iterable
 from confluent_kafka import Consumer, Producer, TopicPartition
 
 TIMEOUT_SECONDS = 30
+# The client keeps what it has not sent in a queue, which refuses the message after the 100,000th.
+MAX_WAITING = 10_000
 
 
 def redeliver(bootstrap: str, topics: Iterable[str]) -> dict[str, int]:
@@ -19,11 +21,12 @@ def redeliver(bootstrap: str, topics: Iterable[str]) -> dict[str, int]:
     sent = {}
     for topic in topics:
         messages = read_all(bootstrap, topic)
-        for key, value in messages:
-            producer.produce(topic, value=value, key=key)
+        for start in range(0, len(messages), MAX_WAITING):
+            for key, value in messages[start : start + MAX_WAITING]:
+                producer.produce(topic, value=value, key=key)
+            if producer.flush(TIMEOUT_SECONDS):
+                raise TimeoutError(f"Kafka did not take every message within {TIMEOUT_SECONDS} s")
         sent[topic] = len(messages)
-    if producer.flush(TIMEOUT_SECONDS):
-        raise TimeoutError(f"Kafka did not take every message within {TIMEOUT_SECONDS} s")
     return sent
 
 

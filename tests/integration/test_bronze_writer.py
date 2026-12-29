@@ -32,6 +32,7 @@ from lake.settings import REPO_ROOT, LakeSettings, StackSettings
 from lake.setup import create_tables
 from lake.tables import BRONZE_EVENTS, LakeNames, arrow_table
 from lake.topics import PREFIX, TOPICS, TRANSACTION_TOPIC, create_topics
+from source.seeder.redelivery import read_all, redeliver
 from tests.fixtures.recording import bronze_rows, messages
 
 TIMEOUT_SECONDS = 60
@@ -382,3 +383,21 @@ def test_docker_stop_ends_the_container_cleanly(container: StackSettings) -> Non
     state = json.loads(stack.compose(container, "ps", "--all", "--format", "json", "bronze-writer"))
     assert state["ExitCode"] == 0
     assert "bronze writer: stopped" in stack.compose(container, "logs", "--since", since, "bronze-writer")
+
+
+def test_a_long_topic_can_be_sent_again(bronze: Bronze) -> None:
+    """The fault `redelivery` on more messages than the client's queue takes, which are 100,000. The
+    verifier got there by playing the demo four times on one stack."""
+    topic, count = bronze.topics[0], 100_001
+    producer = Producer({"bootstrap.servers": bronze.settings.kafka_bootstrap})
+    for number in range(count):
+        producer.produce(topic, value=str(number))
+        if number % 10_000 == 0:
+            assert producer.flush(TIMEOUT_SECONDS) == 0
+    assert producer.flush(TIMEOUT_SECONDS) == 0
+
+    assert redeliver(bronze.settings.kafka_bootstrap, (topic,)) == {topic: count}
+
+    values = [value for _, value in read_all(bronze.settings.kafka_bootstrap, topic)]
+    assert len(values) == 2 * count
+    assert values[:count] == values[count:]
