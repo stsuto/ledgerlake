@@ -41,7 +41,7 @@ VIEWS = ("quarantined_lines", "degraded_accounts")
 # Run on the changes alone, before anything is written.
 CHANGE_CHECK = "C4"
 # Run after the write, all of them, on the snapshots that would be published.
-CHECKS = ("I1", "I8", "S1", "S2")
+CHECKS = ("I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "S1", "S2")
 
 EVENT_SCHEMA = pa.schema(
     [
