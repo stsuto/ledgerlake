@@ -8,7 +8,7 @@ import pytest
 
 from lake.applier.checkpoint import Checkpoint, Totals
 from lake.audit import source_schema
-from lake.audit.gate import CHECKS, CHECKS_DIR, CheckResult, run_checks
+from lake.audit.gate import CHANGE_CHECK, CHECKS, CHECKS_DIR, CheckResult, run_checks
 from lake.tables import SILVER_ACCOUNTS, SILVER_ENTRIES, SILVER_LINES, arrow_table
 from tests.fixtures.recording import NOW
 
@@ -88,9 +88,9 @@ def check(accounts: Rows, entries: Rows, lines: Rows, at: Checkpoint = CHECKPOIN
 
 def test_every_check_has_a_file_and_every_file_is_a_check() -> None:
     # A SQL file that nobody runs would look like a check and guard nothing.
-    # The gate runs CHECKS; the checkpoint runs C5, in Postgres.
+    # The gate runs CHECKS and CHANGE_CHECK; the checkpoint runs C5, in Postgres.
     files = sorted(path.stem for path in CHECKS_DIR.glob("*.sql"))
-    assert files == sorted([*CHECKS, source_schema.CHECK])
+    assert files == sorted([*CHECKS, CHANGE_CHECK, source_schema.CHECK])
 
 
 @pytest.mark.parametrize("empty", [False, True])
