@@ -48,7 +48,18 @@ ADR-0011 has the row contracts and C4, ADR-0012 the arithmetic of the quarantine
 
 ## 5. How to break it
 
-MUTATIONS
+Each of these was tried, and the named tests failed. They are in `tests/integration/test_quarantine.py`, except where a path is given.
+
+| Change | Test that fails |
+| --- | --- |
+| Count the quarantine of every run, also of blocked and dead ones | `test_a_blocked_run_does_not_count_what_it_quarantined`, `test_a_run_that_dies_after_it_wrote_to_quarantine_does_not_count` |
+| Ignore the quarantine of earlier runs, or of this run, or do not write it | the same two, and `test_a_reversal_of_a_quarantined_entry_is_quarantined_in_a_later_run_too` |
+| Apply what is resolved | `test_a_blocked_run_does_not_count_what_it_quarantined` |
+| Go on when C4 fails | `test_an_illegal_change_blocks_before_anything_is_written` |
+| Match a resolution by transaction id alone | `tests/unit/test_set_aside_resolved.py`: `test_a_later_transaction_with_the_same_id_is_not_resolved` |
+| `resolve`: do not take the lock, or do not look for an open publish | `test_resolve_refuses_while_the_cursor_can_move` |
+| `resolve`: accept an id below the cursor | `test_resolve_refuses_an_id_that_is_not_waiting` |
+| `resolve`: append a second row for the same transaction | `test_a_transaction_is_resolved_once_and_with_a_reason` |
 
 ## 6. Interview questions
 
