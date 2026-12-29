@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 
+import duckdb
 import pytest
 
 from lake import stack
@@ -126,7 +127,6 @@ def test_the_query_command_prints_what_is_published(lake_stack: StackSettings) -
 def test_a_query_cannot_change_a_published_table(lake_stack: StackSettings, sql: str) -> None:
     """DuckDB's extension can write to Iceberg. `main` would then change without an audit."""
     catalog = connect_catalog(lake_stack.lake)
-    ledgerlake(lake_stack, "run")
     before = main_snapshots(catalog, LakeNames())
     assert len(before) == 3
 
@@ -134,6 +134,12 @@ def test_a_query_cannot_change_a_published_table(lake_stack: StackSettings, sql:
 
     assert "read-only" in output
     assert main_snapshots(catalog, LakeNames()) == before
+
+
+def test_the_attached_catalog_is_read_only(lake_stack: StackSettings) -> None:
+    """The second barrier, for whatever gets past the first one, which lets only a SELECT through."""
+    with connect_lake(lake_stack.lake) as conn, pytest.raises(duckdb.Error, match="read-only"):
+        conn.execute("UPDATE silver.accounts SET balance_minor = 0")
 
 
 def test_a_table_that_never_had_a_row_gets_an_explanation(lake_stack: StackSettings) -> None:

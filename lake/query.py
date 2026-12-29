@@ -34,7 +34,12 @@ def connect_lake(settings: LakeSettings) -> duckdb.DuckDBPyConnection:
 
 
 def query(conn: duckdb.DuckDBPyConnection, sql: str) -> str:
-    """The result as text."""
+    """The result of one SELECT, as text."""
+    # DuckDB's own parser says what each statement is. READ_ONLY protects one attachment; without this,
+    # a command could hold a second ATTACH of the same catalog, and then an UPDATE through that.
+    kinds = [statement.type for statement in conn.extract_statements(sql)]
+    if kinds != [duckdb.StatementType.SELECT]:
+        raise SystemExit("query is read-only: it runs one SELECT, and nothing else")
     try:
         return str(conn.sql(sql))
     except duckdb.InvalidInputException as error:

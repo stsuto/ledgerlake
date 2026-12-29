@@ -17,7 +17,7 @@ DuckDB is a SQL engine that runs inside the Python process, with no server. The 
 
 **The queries.** `connect_lake` in [query.py](../../lake/query.py) loads the extensions and attaches the Lakekeeper catalog as a database. `silver.accounts` then means `main` of the published table. `print_query` prints the result, or DuckDB's message with exit code 1.
 
-**Read-only.** The catalog is attached with `READ_ONLY`. DuckDB's extension can also insert, update and delete in Iceberg tables. Without the option, an `UPDATE` typed here would change `main` with no run and no audit.
+**Read-only.** The catalog is attached with `READ_ONLY`. DuckDB's extension can also insert, update and delete in Iceberg tables. Without the option, an `UPDATE` typed here would change `main` with no run and no audit. `query` also asks DuckDB's parser what it was given, and refuses everything but one `SELECT`: a second statement could attach the catalog again, without the option.
 
 **Pinned extensions.** DuckDB downloads its extensions separately, and they have no version that can be asked for. A new build can appear under the same address. So the pin is a **checksum**, a fingerprint of the file:
 
@@ -38,7 +38,8 @@ DuckDB is a SQL engine that runs inside the Python process, with no server. The 
 
 | Without | What happens | Test |
 | --- | --- | --- |
-| `READ_ONLY` | A query changes published rows | `test_a_query_cannot_change_a_published_table` |
+| `READ_ONLY` | A query changes published rows | `test_the_attached_catalog_is_read_only` |
+| Only one `SELECT` | A second attachment, made by the same command, writes | `test_a_second_attachment_made_by_the_same_command_cannot_write` |
 | The checksums | A new, untested build is used | `test_a_changed_file_is_refused` |
 | Automatic loading switched off | A download in the middle of a run | `test_project_connections_never_fetch_an_extension_by_themselves` |
 | `init` checking them first | The lake is set up with an unknown build | `test_init_stops_on_a_mismatch_before_it_touches_the_lake` |
@@ -50,7 +51,7 @@ The checks are compared across both ways of reading: `test_the_query_in_the_repo
 ## Questions an interviewer may ask
 
 1. **Why two ways to read the same tables?** The gate must be independent of an extension without versions. A person wants plain SQL on the catalog. If the two ever disagree, that is itself a finding.
-2. **What stops a user of `query` from writing?** The read-only attachment. The storage credentials that the catalog hands out would allow it. So this guards against mistakes, not against somebody who connects in another way.
+2. **What stops a user of `query` from writing?** It runs one `SELECT` and nothing else, on a read-only attachment. The storage credentials that the catalog hands out would allow it. So this guards against mistakes, not against somebody who connects in another way.
 3. **How do you get a consistent view of three tables?** Take the three ids from one `complete` record and use `AT (VERSION => ...)` on each table. `main` of the three tables moves in three commits.
 4. **Why is bronze stored as JSON if you want to query it?** Bronze is there to keep everything, not to be fast. Its JSON can be read with `->>`, as the examples in these notes do.
 5. **Why does a check return rows and not true or false?** The rows are the evidence. They go into the run record and the incident report, and a passing check is simply an empty result.
