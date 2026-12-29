@@ -437,8 +437,8 @@ def test_i8_fails_an_account_that_is_there_twice() -> None:
     assert result.offending == [{"silver_table": "accounts", "id": "3", "copies": 2}]
 
 
-def total(name: str, silver: int | None, at_checkpoint: int | None) -> dict[str, Any]:
-    return {"total": name, "silver": silver, "checkpoint": at_checkpoint}
+def total(name: str, silver: int | None, at_checkpoint: int | None, quarantined: int = 0) -> dict[str, Any]:
+    return {"total": name, "silver": silver, "checkpoint": at_checkpoint, "quarantined": quarantined}
 
 
 @pytest.mark.parametrize(
