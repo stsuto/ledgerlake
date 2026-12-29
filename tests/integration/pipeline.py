@@ -2,21 +2,48 @@
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
 import time
 import uuid
 from typing import Any
 
+from confluent_kafka import Consumer, TopicPartition
 from pyiceberg.catalog import Catalog
 
 from lake.applier.assembly import assemble
 from lake.applier.bronze_reader import pending_rows
 from lake.applier.run_records import latest_cursor
-from lake.settings import StackSettings
+from lake.bronze.writer import OFFSETS_PROPERTY, partition_key
+from lake.settings import REPO_ROOT, StackSettings
 from lake.tables import LakeNames
+from lake.topics import TOPICS
 from source.connection import APP, RUN, connect
 from tests.integration.lakes import published
 
 TIMEOUT_SECONDS = 120.0
+
+# `check_results` of a run that every check has passed. C1 to C3 quarantine and do not block, and
+# C5 is recorded only when it fails.
+ALL_PASSED: dict[str, list[Any]] = {
+    check: [] for check in ("C4", "I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "S1", "S2")
+}
+
+
+def ledgerlake(settings: StackSettings, *args: str, exit_code: int = 0) -> str:
+    """Run `ledgerlake <args>` in a process of its own, against the stack of `settings`."""
+    result = subprocess.run(
+        [sys.executable, "-m", "lake.cli", *args],
+        cwd=REPO_ROOT,
+        env={**os.environ, **settings.env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    return result.stdout + result.stderr
 
 
 def write_sentinel(settings: StackSettings) -> int:
@@ -46,6 +73,26 @@ def wait_until_in_bronze(catalog: Catalog, source_tx_id: int) -> None:
             return
         time.sleep(0.5)
     raise TimeoutError(f"source transaction {source_tx_id} was not in bronze after {TIMEOUT_SECONDS} s")
+
+
+def wait_until_bronze_has_every_message(settings: StackSettings, catalog: Catalog) -> None:
+    """Every message that is in Kafka now. For messages that no source transaction stands behind."""
+    consumer = Consumer({"bootstrap.servers": settings.lake.kafka_bootstrap, "group.id": "tests"})
+    ends = {
+        partition_key(topic, 0): consumer.get_watermark_offsets(TopicPartition(topic, 0), timeout=30)[1]
+        for topic in TOPICS
+    }
+    consumer.close()
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        snapshot = catalog.load_table(LakeNames().bronze_events).current_snapshot()
+        assert snapshot is not None
+        assert snapshot.summary is not None
+        offsets = json.loads(snapshot.summary.additional_properties[OFFSETS_PROPERTY])
+        if all(offsets[partition] >= end for partition, end in ends.items()):
+            return
+        time.sleep(0.5)
+    raise TimeoutError(f"bronze did not get to {ends} in {TIMEOUT_SECONDS} s")
 
 
 def source_rows(settings: StackSettings, table: str) -> list[dict[str, Any]]:
