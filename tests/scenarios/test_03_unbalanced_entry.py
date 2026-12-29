@@ -55,10 +55,19 @@ def test_an_unbalanced_entry_blocks_until_it_is_resolved(fault_stack: StackSetti
     [suspect] = report["source_transactions_to_look_at"]
     with connect_lake(fault_stack.lake) as conn:
         shown = query(conn, suspect["show"].split('"')[1])
-    lines = [line for line in shown.splitlines() if "journal_lines" in line]
-    assert [("DEBIT" in line, "100" in line) for line in lines] == [(True, True), (False, False)]
+    rows = [[cell.strip() for cell in line.split("│")[1:-1]] for line in shown.splitlines() if "│" in line]
+    column = {name: number for number, name in enumerate(rows[0])}
+    lines = [row for row in rows if row[column["source_table"]] == "journal_lines"]
+    assert [(row[column["side"]], row[column["amount"]]) for row in lines] == [
+        ("DEBIT", "100"),
+        ("CREDIT", "90"),
+    ]
     # Both merchants were funded with 9710: one was debited 100, the other credited 90.
-    assert all(balance in shown for balance in ("9710", "9610", "9800"))
+    updates = [row for row in rows if row[column["source_table"]] == "accounts"]
+    assert [(row[column["old_balance"]], row[column["balance"]]) for row in updates] == [
+        ("9710", "9610"),
+        ("9710", "9800"),
+    ]
 
     output = ledgerlake(fault_stack, "resolve", "--source-tx", str(source_tx), "--reason", "scenario 3")
     assert f"fault:unbalanced:{entry_id}" in output
