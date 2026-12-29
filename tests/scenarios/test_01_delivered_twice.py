@@ -19,6 +19,8 @@ from tests.integration.pipeline import (
     assert_silver_equals_source,
     ledgerlake,
     wait_until_bronze_has_every_message,
+    wait_until_in_bronze,
+    write_sentinel,
 )
 from tests.scenarios.faults import write_traffic
 
@@ -35,6 +37,7 @@ def copies_in_bronze(catalog: Catalog) -> Counter[tuple[Any, ...]]:
 def test_events_delivered_twice_are_applied_once(lake_stack: StackSettings) -> None:
     catalog = connect_catalog(lake_stack.lake)
     write_traffic(lake_stack)
+    wait_until_in_bronze(catalog, write_sentinel(lake_stack))
     wait_until_bronze_has_every_message(lake_stack, catalog)
     once = copies_in_bronze(catalog)
 

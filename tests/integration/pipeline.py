@@ -86,11 +86,10 @@ def wait_until_bronze_has_every_message(settings: StackSettings, catalog: Catalo
     deadline = time.monotonic() + TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         snapshot = catalog.load_table(LakeNames().bronze_events).current_snapshot()
-        assert snapshot is not None
-        assert snapshot.summary is not None
-        offsets = json.loads(snapshot.summary.additional_properties[OFFSETS_PROPERTY])
-        if all(offsets[partition] >= end for partition, end in ends.items()):
-            return
+        if snapshot is not None and snapshot.summary is not None:
+            offsets = json.loads(snapshot.summary.additional_properties[OFFSETS_PROPERTY])
+            if all(offsets[partition] >= end for partition, end in ends.items()):
+                return
         time.sleep(0.5)
     raise TimeoutError(f"bronze did not get to {ends} in {TIMEOUT_SECONDS} s")
 

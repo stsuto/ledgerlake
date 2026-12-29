@@ -43,7 +43,7 @@ ADR-0011 has the row contracts and C4, ADR-0012 the arithmetic of the quarantine
 - `quarantine.rejected_events` holds the same transaction once for every run that met it. A person who queries it has to filter by the complete runs, as the incident report's queries do.
 - A mistaken `resolve` cannot be taken back once a run has completed. There is no command to undo it before that either.
 - Harder: a transaction that is quarantined takes its followers with it. If a merchant's account is opened in a quarantined transaction, every later entry of that merchant fails C3 and is quarantined too.
-- **A gap.** If change capture loses the transaction that opened an account, the entries on that account fail C3 and are quarantined, and the run publishes. S2 would have named the missing account, but it skips accounts that the quarantine touches. The loss is visible, as a quarantine that names the account, but it does not block. A lost transaction with lines still blocks on S1.
+- If change capture loses the transaction that opened an account, the entries on that account fail C3 and are quarantined. S1 is then satisfied and S2 skips accounts that the quarantine touches, so the first version would have published. S2 now blocks when the source has an account, silver lacks it, and its opening is not in quarantine.
 - The stack tests need memory for two stacks, about 2.5 GiB.
 
 ## 5. How to break it
