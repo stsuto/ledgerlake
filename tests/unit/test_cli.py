@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import psycopg
@@ -157,6 +158,7 @@ def test_resolve_says_what_the_transaction_holds(
         asked.append((source_tx, reason))
         return Resolution(source_tx, {"journal_lines c": 2}, ["fault:unbalanced:1"])
 
+    monkeypatch.setattr(cli, "load_stack_settings", lambda: SimpleNamespace(lake=None, source=None))
     monkeypatch.setattr(cli, "connect_catalog", lambda _: None)
     monkeypatch.setattr(cli, "resolve", resolve)
     assert cli.main(["resolve", "--source-tx", "812", "--reason", "why"]) == 0
@@ -175,6 +177,7 @@ def test_a_refused_resolve_is_a_message_and_exits_non_zero(
     def refuse(*_: Any) -> None:
         raise error
 
+    monkeypatch.setattr(cli, "load_stack_settings", lambda: SimpleNamespace(lake=None, source=None))
     monkeypatch.setattr(cli, "connect_catalog", lambda _: None)
     monkeypatch.setattr(cli, "resolve", refuse)
     assert cli.main(["resolve", "--source-tx", "1", "--reason", "why"]) == 1

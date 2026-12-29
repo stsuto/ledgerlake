@@ -57,8 +57,6 @@ class Incident:
     # What the run applied, or tried to. If C4 failed: every transaction that C4 looked at.
     transactions: Sequence[SourceTransaction] = ()
     quarantined: Sequence[Rejected] = ()  # by this run
-    # Not used: the query finds the complete runs by their cursor (`reproduce.py`).
-    quarantine_runs: Sequence[str] = ()
     degraded_accounts: Sequence[int] = ()
     # The snapshot of each silver table's branch. Empty if the run was blocked before it wrote.
     targets: Mapping[str, int] = field(default_factory=dict)

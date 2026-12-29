@@ -52,6 +52,7 @@ from lake.applier.validate import validate
 from lake.audit import source_schema
 from lake.audit.gate import CheckResult, audit, check_changes
 from lake.audit.incident import Incident, write_report
+from lake.audit.reproduce import tables_without_rows
 from lake.crashpoints import crash_point
 from lake.settings import load_stack_settings
 from lake.tables import LakeNames
@@ -126,7 +127,6 @@ def _apply(catalog: Catalog, names: LakeNames, conn: psycopg.Connection, timeout
             checks=checks,
             cursor=cursor,
             quarantined=rejected,
-            quarantine_runs=[*earlier_runs, run_id],
             **details,
         )
         return block(reason, write_report(incident))
@@ -194,6 +194,7 @@ def _apply(catalog: Catalog, names: LakeNames, conn: psycopg.Connection, timeout
             checks,
             transactions=transactions,
             targets=targets,
+            empty_tables=tables_without_rows(catalog, targets),
             degraded_accounts=result.degraded_accounts,
             **where,
         )
