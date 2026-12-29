@@ -178,13 +178,13 @@ def query_the_past(settings: StackSettings, catalog: Catalog, first_run: Record)
     # The numbers on the screen are the ones compared, and not others that are read for the purpose.
     expect(then != now, "the balances have changed since")
     for run, shown, words in (
-        (records(catalog, NAMES)[-1], now, "now"),
-        (first_run, then, "of then"),
+        (records(catalog, NAMES)[-1], now, "of now are those that Postgres had at the latest run"),
+        (first_run, then, "of then are those that Postgres had at the first run"),
     ):
         source = balances_at_checkpoint(settings, run)
         expect(
             all(shown.get(code, 0) == balance for code, balance in source.items()),
-            f"the {len(source)} balances {words} are those that Postgres had at that run",
+            f"the balances {words}",
         )
 
 
