@@ -107,12 +107,19 @@ class Origins:
         self.position = {tx.source_tx_id: number for number, tx in enumerate(transactions)}
         self.of_row: dict[tuple[str, str], list[int]] = defaultdict(list)  # by table and primary key
         self.of_entry: dict[str, list[int]] = defaultdict(list)  # wrote the entry or a line of it
-        self.of_account: dict[int, list[int]] = defaultdict(list)  # wrote a line on the account
+        self.of_account: dict[int, list[int]] = defaultdict(list)  # wrote a line on it, or updated it
         self.currency: dict[str, str] = {}  # of each entry that this run brought
         for transaction in transactions:
             for event in transaction.events:
                 if event.after is not None:
                     self._add(event.source_table, event.after, event.source_tx_id)
+                    if (event.source_table, event.op) == ("accounts", "u"):
+                        # Not only lines: a hold overdraws an account without one.
+                        self._add_account(event.after.get("id"), event.source_tx_id)
+
+    def _add_account(self, account_id: Any, source_tx_id: int) -> None:
+        if isinstance(account_id, int):  # C4 looks at changes before the row contracts have
+            self.of_account[account_id].append(source_tx_id)
 
     def _add(self, table: str, image: Row, source_tx_id: int) -> None:
         # With .get, because C4 looks at changes before the row contracts have judged them.
@@ -122,8 +129,7 @@ class Origins:
             self.currency[str(image.get("id"))] = str(image.get("currency"))
         elif table == "journal_lines":
             self.of_entry[str(image.get("entry_id"))].append(source_tx_id)
-            if isinstance(image.get("account_id"), int):
-                self.of_account[image["account_id"]].append(source_tx_id)
+            self._add_account(image.get("account_id"), source_tx_id)
 
     def in_commit_order(self, source_tx_ids: Iterable[int]) -> list[int]:
         """Each one once. An id that is not of this run is left out."""

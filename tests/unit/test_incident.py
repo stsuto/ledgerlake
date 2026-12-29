@@ -164,6 +164,16 @@ def test_one_source_transaction_is_enough_to_clear_an_account_from_i5() -> None:
     assert "One source transaction is enough" in find(failed("I5", {"account_id": 1}))["I5"].why
 
 
+def test_i5_names_an_account_update_without_an_entry() -> None:
+    """The verifier's finding. A hold can overdraw an account without a line, and `resolve` clears it:
+    the account is degraded then."""
+    account = {"id": 2, "balance_minor": 100, "held_minor": 0}
+    held = transaction(change(3, "u", "accounts", account, **(account | {"held_minor": 300})))
+    opened = transaction(insert(4, "accounts", **account))
+    finding = find(failed("I5", {"account_id": 2}), transactions=[opened, held])["I5"]
+    assert (finding.can_resolve, finding.to_resolve) == (YES, [3])
+
+
 def test_c4_can_be_cleared_unless_it_is_a_truncate() -> None:
     delete, truncate = change(3, "d"), change(4, "t")
     transactions = [transaction(delete), transaction(truncate)]

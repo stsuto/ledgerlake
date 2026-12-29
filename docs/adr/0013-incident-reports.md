@@ -69,6 +69,7 @@ Each of these was tried, and the named tests failed. Tests without a path are in
 | I1: name only who inserted the entry, and not who added a line | `test_a_failure_of_the_data_names_its_source_transactions_in_commit_order`, case `I1` |
 | Sort by transaction id and not by commit order | the same test, cases `I1`, `I3` and `I5` |
 | I6: name every entry that fails I1 | `test_i6_names_the_transactions_of_the_unbalanced_entries_in_its_currency` |
+| I5: look only at lines and not at account updates | `test_i5_names_an_account_update_without_an_entry` |
 | I3, I4: do not say that one entry may stay | `test_one_of_two_entries_that_exclude_each_other_may_stay` |
 | Leave the suspects in commit order | `test_the_source_transaction_that_most_checks_lead_to_comes_first` |
 | Cut a long table without saying so | `test_the_text_leaves_out_a_part_of_a_long_list_and_says_so` |
