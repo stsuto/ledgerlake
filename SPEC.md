@@ -1,8 +1,8 @@
 # Ledger-to-lakehouse: project spec
 
-Spec version 0.11 · 2026-12-29 · this file is the source of truth for the repo
+Spec version 0.12 · 2026-12-30 · this file is the source of truth for the repo
 
-Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. Version 0.7 adds the command `ledgerlake query`, from `docs/checkins/M2-answers.md`. Version 0.8 fills gaps that milestone 3a found: which unfinished publish a run recovers, how a publish is closed exactly once, where C5 runs and what it covers, and that every run applies at least its own checkpoint. Version 0.9 fills gaps that milestone 3b found: C4 runs before the row contracts and before anything is written, how a changed row counts in a quarantined transaction, what `resolve` refuses, which failures it can clear, and the command `dev fault`. No acceptance criterion changed in any of the four. Version 0.10 adds the option `--yes` to `resolve`, from `docs/checkins/M3b-answers.md`. Version 0.11 fills gaps that milestone 4 found: `ledgerlake query` cannot write, what `resolve` shows, and how the demo is played and checked. No acceptance criterion changed.
+Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. Version 0.7 adds the command `ledgerlake query`, from `docs/checkins/M2-answers.md`. Version 0.8 fills gaps that milestone 3a found: which unfinished publish a run recovers, how a publish is closed exactly once, where C5 runs and what it covers, and that every run applies at least its own checkpoint. Version 0.9 fills gaps that milestone 3b found: C4 runs before the row contracts and before anything is written, how a changed row counts in a quarantined transaction, what `resolve` refuses, which failures it can clear, and the command `dev fault`. No acceptance criterion changed in any of the four. Version 0.10 adds the option `--yes` to `resolve`, from `docs/checkins/M3b-answers.md`. Version 0.11 fills gaps that milestone 4 found: `ledgerlake query` cannot write, what `resolve` shows, and how the demo is played and checked. No acceptance criterion changed. Version 0.12 applies `docs/checkins/M4-answers.md`: the README names the companion repository without a link, and the repository has a licence.
 
 ## Summary and goals
 
@@ -12,7 +12,7 @@ The repo has to work for three readers:
 
 - **Recruiter, 30 seconds.** The top of the README shows the architecture diagram, a demo GIF and green CI badges.
 - **Data platform interviewer.** CDC with exactly-once landing, write-audit-publish on Iceberg branches, quarantine, time travel and schema evolution.
-- **Backend interviewer in payments.** Served by the companion repository `payment-ledger-recon`, whose ledger data model is this project's source. The README links to it.
+- **Backend interviewer in payments.** Served by the companion repository `payment-ledger-recon`, whose ledger data model is this project's source. The README names it, without a link as long as that repository is private.
 
 Decisions already made:
 
@@ -433,6 +433,7 @@ One repo, one `uv` project, with the source, the lake code and the infrastructur
 ```text
 ledgerlake/
   README.md             architecture diagram, demo GIF, quickstart, known limits
+  LICENSE               MIT
   SPEC.md               this document
   CLAUDE.md             conventions for agents
   compose.yaml

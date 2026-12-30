@@ -116,6 +116,12 @@ Left out on purpose, and possible extensions: a ledger service with an API; capt
 | [source](source) | The source schema as SQL files, the seeder and the faults |
 | [lake/bronze](lake/bronze), [lake/applier](lake/applier), [lake/audit](lake/audit) | The writer, the run and the checks |
 
-The backend side of the same ledger, with an API, idempotent requests and an outbox, is a separate project: [payment-ledger-recon](https://github.com/stsuto/payment-ledger-recon).
+The backend side of the same ledger, with an API, idempotent requests and an outbox, is a separate project, `payment-ledger-recon`.
 
 To run the tests: `uv run ledgerlake dev test --fast` needs only Docker for one Postgres; `uv run ledgerlake dev test` also starts the whole stack twice, beside a running demo and without touching it.
+
+## How it was built, and the licence
+
+An AI agent, Claude, wrote the code and the documents, from a spec that I own and with a check-in after each milestone. A second agent, which wrote no feature code, tried to break each milestone, and its tests are in [tests/verification](tests/verification).
+
+[MIT](LICENSE).
