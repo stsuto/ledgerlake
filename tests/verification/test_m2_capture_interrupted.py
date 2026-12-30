@@ -98,8 +98,8 @@ def container_of(settings: StackSettings, service: str) -> str:
     return container
 
 
-def docker(*args: str) -> None:
-    subprocess.run(["docker", *args], check=True, capture_output=True)
+def docker(*args: str) -> str:
+    return subprocess.run(["docker", *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
 def test_debezium_killed_in_the_middle_of_a_source_transaction_costs_silver_nothing(
@@ -124,9 +124,12 @@ def test_debezium_killed_in_the_middle_of_a_source_transaction_costs_silver_noth
     finally:
         consumer.close()
         # Also if something above went wrong: full speed again, and a Debezium that reads. This is
-        # what `dev up` does in step 7; it waits until Debezium reads from the slot.
-        docker("update", "--cpu-quota", UNLIMITED, debezium)
-        stack.start_capture(lake_stack, stack.DEBEZIUM_CONFIG)
+        # what `dev up` does in step 7; it waits until Debezium reads from the slot. Nothing here
+        # has touched what Debezium and the writer depend on, so Compose finds it healthy.
+        try:
+            docker("update", "--cpu-quota", UNLIMITED, debezium)
+        finally:
+            stack.start_capture(lake_stack, stack.DEBEZIUM_CONFIG)
     assert 0 < at_the_kill < 2 * ENTRIES, "Debezium was not killed in the middle of the transaction"
 
     wait_until_in_bronze(catalog, write_sentinel(lake_stack))
@@ -155,6 +158,19 @@ def writer_starts(settings: StackSettings) -> int:
     return stack.compose(settings, "--profile", "capture", "logs", WRITER).count("bronze writer: starting at")
 
 
+def wait_until_healthy(container: str) -> None:
+    """Wait for a state that Docker reports: the container's health check has passed."""
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    while (health := docker("inspect", "--format", "{{.State.Health.Status}}", container)) != "healthy":
+        assert time.monotonic() < deadline, f"{container} is {health} and did not become healthy"
+
+
+def wait_until_the_writer_has_started(settings: StackSettings, starts_before: int) -> None:
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    while writer_starts(settings) <= starts_before:
+        assert time.monotonic() < deadline, "the writer did not start again"
+
+
 def test_a_stop_while_the_writer_is_starting_is_not_lost(lake_stack: StackSettings) -> None:
     """`docker stop` sends SIGTERM once. Process 1 of a container ignores a signal it has no
     handler for, so a writer that installs its handler late never hears of the stop, and Docker
@@ -162,12 +178,13 @@ def test_a_stop_while_the_writer_is_starting_is_not_lost(lake_stack: StackSettin
 
     The writer loads its table from the catalog before it does anything else. While the catalog is
     paused, it cannot get past that, so the stop finds it starting however long the stop takes."""
-    writer = container_of(lake_stack, WRITER)
+    writer, catalog = container_of(lake_stack, WRITER), container_of(lake_stack, CATALOG)
     stack.compose(lake_stack, "--profile", "capture", "stop", WRITER)
     starts = writer_starts(lake_stack)
     try:
-        stack.compose(lake_stack, "pause", CATALOG)
-        # `docker start` and not `docker compose start`, which would wait for the catalog first.
+        docker("pause", catalog)
+        # `docker start` and not `docker compose start`, which looks at the catalog first, and
+        # refuses: Docker calls a paused container unhealthy.
         docker("start", writer)
         stopping = time.monotonic()
         stack.compose(lake_stack, "--profile", "capture", "stop", WRITER)
@@ -178,11 +195,18 @@ def test_a_stop_while_the_writer_is_starting_is_not_lost(lake_stack: StackSettin
         assert state["State"] == "exited"
         assert state["ExitCode"] != 137, f"Docker had to kill the writer, after {took:.0f} s"
     finally:
-        # Leave the stack with a catalog and a writer that run, and wait until the writer says so.
-        if stack.compose(lake_stack, "ps", "--quiet", "--status", "paused", CATALOG).strip():
-            stack.compose(lake_stack, "unpause", CATALOG)
-        starts = writer_starts(lake_stack)  # the process that was stopped may have got that far
-        stack.compose(lake_stack, "--profile", "capture", "start", WRITER)
-        deadline = time.monotonic() + TIMEOUT_SECONDS
-        while writer_starts(lake_stack) <= starts:
-            assert time.monotonic() < deadline, "the writer did not start again"
+        # Leave the stack as it was found, whatever happened above: a catalog that is healthy, and
+        # a writer that runs.
+        try:
+            if docker("inspect", "--format", "{{.State.Paused}}", catalog) == "true":
+                docker("unpause", catalog)
+            # Docker calls a container unhealthy from the moment it is paused, and goes on saying so
+            # after the unpause, until the next health check has passed. A `docker compose` command
+            # that comes in between does not wait, it refuses: "dependency failed to start". That
+            # is how the first version of this cleanup left the stack without a writer.
+            wait_until_healthy(catalog)
+        finally:
+            starts = writer_starts(lake_stack)  # the process that was stopped may have got that far
+            # Without Compose and its look at the catalog: the writer has to run again in any case.
+            docker("start", writer)
+            wait_until_the_writer_has_started(lake_stack, starts)
