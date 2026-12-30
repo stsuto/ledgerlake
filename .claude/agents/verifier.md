@@ -36,6 +36,8 @@ Read `CLAUDE.md`, `SPEC.md` and the ADRs for this milestone. Do not read the bui
 | 3a, checkpoint | The run killed at every publish step; two runs started at once; the run after a rejected publish publishes |
 | 3b, gate | Each check fails on a bad fixture; a blocked run cleared with `resolve`; the run after a quarantine publishes |
 | 4, demo | The README quickstart followed word for word in PowerShell on a clean clone |
+| 5a, failures | On the real pipeline, with the state of Postgres and of silver before and after: a run while one topic is held back, and the run after it; the type of `amount_minor` changed, an entry written, the type put back; a line deleted that an earlier run had published, blocked, resolved and published. Two source transactions with one id in bronze: which events the run applied, and what `resolve` and the report's query show |
+| 5b, evolution | The three `main` snapshot ids and all rows of silver before and after `migrate`; `migrate` killed before its commit and run again; `status` with an old, a missing and a recent `complete` run, with its exit codes; `dev demo` played twice on one stack |
 
 ## Report
 
