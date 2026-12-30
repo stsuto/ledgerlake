@@ -13,13 +13,13 @@ It is a portfolio and learning project. Two consequences:
 
 ## Current state
 
-Milestones 0 to 4 are done and checked in, and with them the MVP (`docs/checkins/M0.md`, `M1.md`, `M2.md`, `M3a.md`, `M3b.md` and `M4.md`, with the owner's answers in the `-answers.md` file next to each). `SPEC.md` is at version 0.12. ADR-0001 holds the pinned versions and what the spike found, ADR-0003 the development tools and the schema setup, ADR-0004 the seeder, ADR-0005 the stack and `dev up`, ADR-0006 the bronze writer, ADR-0007 the assembly of source transactions, ADR-0008 the run, ADR-0009 the checkpoint and the comparison with the source, ADR-0010 the lock and the recovery, ADR-0011 the row contracts and C4, ADR-0012 the audit gate and the quarantined set, ADR-0013 the incident report, ADR-0014 quarantine and `resolve`, ADR-0015 the demo and `ledgerlake query`.
+Milestones 0 to 4 are done and checked in, and with them the MVP (`docs/checkins/M0.md`, `M1.md`, `M2.md`, `M3a.md`, `M3b.md` and `M4.md`, with the owner's answers in the `-answers.md` file next to each). `SPEC.md` is at version 0.13, which has the criteria of milestone 5. ADR-0001 holds the pinned versions and what the spike found, ADR-0003 the development tools and the schema setup, ADR-0004 the seeder, ADR-0005 the stack and `dev up`, ADR-0006 the bronze writer, ADR-0007 the assembly of source transactions, ADR-0008 the run, ADR-0009 the checkpoint and the comparison with the source, ADR-0010 the lock and the recovery, ADR-0011 the row contracts and C4, ADR-0012 the audit gate and the quarantined set, ADR-0013 the incident report, ADR-0014 quarantine and `resolve`, ADR-0015 the demo and `ledgerlake query`.
 
 What exists: the source schema and the seeder in `source/`; the compose stack with `dev up`, `dev seed`, `dev fault` and `dev down` in `lake/stack.py`; `ledgerlake init` in `lake/setup.py`; the bronze writer in `lake/bronze/`; `ledgerlake run` in `lake/applier/`, with its lock, checkpoint, recovery, row contracts and quarantine; `ledgerlake resolve` in `lake/applier/resolve.py`, which writes only with `--yes`; `ledgerlake query` in `lake/query.py`, which cannot write; `dev demo` with scenarios 1 to 5 in `lake/demo.py`; the README with its GIF, drawn by `docs/demo/record.py`; the study notes in `docs/learning/`; all fifteen checks and the incident report, C1 to C3 in `lake/applier/`, the rest in `lake/audit/`; and CI on GitHub (`stsuto/ledgerlake`, public) with three jobs, one of which starts the whole stack. The spike is deleted and is in the history.
 
-Not there yet: scenarios 6 to 9, `ledgerlake migrate`, the delete fault, a freshness check, a row-count check, and snapshot expiry with compaction (5).
+Not there yet: the rule for a reused transaction id, the delete and changed-type faults and scenarios 6, 8 and 9 (5a); `ledgerlake migrate` with scenario 7, `ledgerlake status`, and the demo of all nine scenarios (5b). Snapshot expiry and compaction are out of scope (`SPEC.md`, "Out of scope for the MVP").
 
-The next task is milestone 5, hardening, after the MVP. It starts when the owner asks for it (see `KICKOFF.md`, "one prompt per milestone"). Until then, write no project code and start no containers other than the ones the tests start.
+The next task is milestone 5a. The owner has approved its criteria (`docs/checkins/M5-spec-review-answers.md`), and the handoff is `docs/checkins/M5-handoff.md`. It starts when the owner asks for it, and 5b only after the check-in of 5a. Until then, write no project code and start no containers other than the ones the tests start.
 
 ## Stack (decided in SPEC.md; do not substitute)
 
@@ -70,7 +70,7 @@ Honesty:
 
 ## Workflow
 
-- Milestones run in order: 0, 1, 2, 3a, 3b, 4. Inside a milestone, independent tasks may run in parallel in separate git worktrees and merge to `main` only when green.
+- Milestones run in order: 0, 1, 2, 3a, 3b, 4, 5a, 5b. Inside a milestone, independent tasks may run in parallel in separate git worktrees and merge to `main` only when green.
 - A separate verifier agent checks each milestone against its acceptance criteria and writes no feature code. Its definition is `.claude/agents/verifier.md`. The builder never edits the tests it writes in `tests/verification/`; the main session commits them unchanged, in a commit of their own.
 - Git: `main` is always green. Small commits with conventional messages. Do not squash or rewrite history: the owner will read it. Never force-push.
 

@@ -23,6 +23,8 @@ Read `CLAUDE.md`, `SPEC.md` and the ADRs for this milestone. Do not read the bui
 
 - In the working repository, change nothing outside `tests/verification/`. Tests you add go there, and the builder may not edit them. Your clone is yours to break. When you finish, run `dev down` in it, so that its volumes do not stay behind, and delete it.
 - Do not commit. The main session commits your tests unchanged, in a commit of their own.
+- No request may leave this machine, except the downloads that a clean checkout needs: packages, container images and DuckDB's three extensions. In milestone 4 a query with an `s3://` address reached Amazon.
+- Call no DuckDB function whose I/O you do not know.
 - Never fix what you find. Report it.
 - "Could not check" is a valid result. Say why.
 
