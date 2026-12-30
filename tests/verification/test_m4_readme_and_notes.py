@@ -70,9 +70,15 @@ def test_the_readme_states_each_known_limit_of_the_spec(words: tuple[str, ...]) 
     assert len(said) == 1, f"no limit, or more than one, says all of {words}"
 
 
-def test_the_readme_links_to_the_companion_repository() -> None:
-    """SPEC.md, "Summary and goals": the backend interviewer is served by it."""
-    assert re.search(r"\]\(https://github\.com/[\w-]+/payment-ledger-recon\)", README)
+def test_the_readme_names_the_companion_repository_without_a_link() -> None:
+    """SPEC.md 0.12, "Summary and goals": the backend interviewer is served by it. "The README names
+    it, without a link as long as that repository is private" (`docs/checkins/M4-answers.md`,
+    question 2). Until then this test asked for the link."""
+    backend = [line for line in README.splitlines() if "backend" in line.lower()]
+    assert any("`payment-ledger-recon`" in line for line in backend), "the backend sentence does not name it"
+    # Neither as the target of a Markdown link nor as a bare address.
+    assert not re.search(r"\]\([^)]*payment-ledger-recon", README)
+    assert not re.search(r"://\S*payment-ledger-recon", README)
 
 
 def test_every_component_has_a_study_note_and_a_decision_record() -> None:
