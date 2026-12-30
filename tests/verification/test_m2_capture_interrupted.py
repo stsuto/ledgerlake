@@ -4,6 +4,13 @@ Scenario 2 stops the bronze writer at its crash point while nothing else goes wr
 itself is killed in the middle of one large source transaction, and the bronze writer is told to
 stop while it is still starting. Both run on the real pipeline of the test stack and leave it as
 they found it.
+
+Neither moment is met by being quick. In its first version, the kill had about a second to land
+before Debezium had sent the whole transaction, and on a busy machine it came too late: the test
+failed, and left Debezium stopped for every test after it. Now each test first makes the moment
+last: Debezium gets a tenth of a processor, so that the transaction takes it many seconds, and the
+writer cannot finish starting while the catalog is paused. Whatever happens in between, Debezium,
+the catalog and the writer run again when the test ends.
 """
 
 from __future__ import annotations
@@ -29,10 +36,17 @@ from tests.integration.pipeline import assert_silver_equals_source, wait_until_i
 
 TIMEOUT_SECONDS = 120.0
 WRITER = "bronze-writer"
+CATALOG = "lakekeeper"
 LINES_TOPIC = TopicPartition(f"{PREFIX}.public.journal_lines", 0)
-# Entries in the one transaction. Each is three events, and Debezium sends some ten thousand
-# events a second, so this many leave time to kill it before the last one is sent.
+# Entries in the one transaction. Each is three events: one for the entry and two for its lines.
 ENTRIES = 6000
+# How much of one processor Debezium gets while it sends the transaction, in microseconds of each
+# 100 milliseconds: a tenth. At full speed it sends the 18,000 events in about two seconds, and a
+# `docker kill` that takes one second too long comes after the last of them. With a tenth, the
+# lines alone take it some twenty seconds, and longer on a busy machine, never shorter.
+CPU_PERIOD, SLOW, UNLIMITED = "100000", "10000", "-1"
+# The entries come first, and take a slowed Debezium about as long as the lines.
+FIRST_LINE_SECONDS = 600.0
 
 
 def post_many_entries_in_one_transaction(settings: StackSettings, entries: int) -> None:
@@ -77,36 +91,52 @@ def bronze_events(catalog: Catalog) -> list[dict[str, Any]]:
     return rows
 
 
+def container_of(settings: StackSettings, service: str) -> str:
+    """The container of a service of the stack, running or not."""
+    container = stack.compose(settings, "--profile", "capture", "ps", "--all", "--quiet", service).strip()
+    assert container, f"the stack has no container for {service}"
+    return container
+
+
+def docker(*args: str) -> None:
+    subprocess.run(["docker", *args], check=True, capture_output=True)
+
+
 def test_debezium_killed_in_the_middle_of_a_source_transaction_costs_silver_nothing(
     lake_stack: StackSettings,
 ) -> None:
     catalog = connect_catalog(lake_stack.lake)
-    debezium = stack.compose(lake_stack, "--profile", "capture", "ps", "--quiet", "debezium").strip()
-    assert debezium
+    debezium = container_of(lake_stack, "debezium")
     # Only asks Kafka where the topic ends; it reads no message and joins no group.
     consumer = Consumer({"bootstrap.servers": lake_stack.lake.kafka_bootstrap, "group.id": "verify-watch"})
-    before = lines_in_kafka(consumer)
-
-    post_many_entries_in_one_transaction(lake_stack, ENTRIES)
-    # Wait for a state Kafka reports: the first lines of the transaction have arrived.
-    deadline = time.monotonic() + TIMEOUT_SECONDS
-    while lines_in_kafka(consumer) == before:
-        assert time.monotonic() < deadline, "no line of the transaction reached Kafka"
-    # `docker kill` and not `docker compose kill`: it is faster, and every millisecond counts.
-    subprocess.run(["docker", "kill", debezium], check=True, capture_output=True)
-    at_the_kill = lines_in_kafka(consumer) - before
-    consumer.close()
+    try:
+        before = lines_in_kafka(consumer)
+        # From here on Debezium is slow, so the kill below has many seconds to land in, and not one.
+        docker("update", "--cpu-period", CPU_PERIOD, "--cpu-quota", SLOW, debezium)
+        post_many_entries_in_one_transaction(lake_stack, ENTRIES)
+        # Wait for a state Kafka reports: the first lines of the transaction have arrived.
+        deadline = time.monotonic() + FIRST_LINE_SECONDS
+        while lines_in_kafka(consumer) == before:
+            assert time.monotonic() < deadline, "no line of the transaction reached Kafka"
+        # Fails if Debezium is not running: then it was not this kill that ended it.
+        docker("kill", debezium)
+        at_the_kill = lines_in_kafka(consumer) - before
+    finally:
+        consumer.close()
+        # Also if something above went wrong: full speed again, and a Debezium that reads. This is
+        # what `dev up` does in step 7; it waits until Debezium reads from the slot.
+        docker("update", "--cpu-quota", UNLIMITED, debezium)
+        stack.start_capture(lake_stack, stack.DEBEZIUM_CONFIG)
     assert 0 < at_the_kill < 2 * ENTRIES, "Debezium was not killed in the middle of the transaction"
 
-    # What `dev up` does in step 7. It waits until Debezium reads from the slot again.
-    stack.start_capture(lake_stack, stack.DEBEZIUM_CONFIG)
     wait_until_in_bronze(catalog, write_sentinel(lake_stack))
 
     events = bronze_events(catalog)
     positions = Counter((event["topic"], event["partition"], event["offset"]) for event in events)
     assert max(positions.values()) == 1, "a position of Kafka is in bronze twice"
-    # Bronze may now hold a change of the source twice: Postgres sends the whole transaction
-    # again. Silver may not, and the run must still find the transaction complete.
+    # Bronze may now hold a change of the source twice: Debezium sends again what it had sent
+    # since it last saved its position. Silver may not, and the run must still find the
+    # transaction complete.
     result = run(catalog, LakeNames())
     assert result.outcome is Outcome.PUBLISHED, result.reason
     assert_silver_equals_source(lake_stack, catalog)
@@ -128,19 +158,29 @@ def writer_starts(settings: StackSettings) -> int:
 def test_a_stop_while_the_writer_is_starting_is_not_lost(lake_stack: StackSettings) -> None:
     """`docker stop` sends SIGTERM once. Process 1 of a container ignores a signal it has no
     handler for, so a writer that installs its handler late never hears of the stop, and Docker
-    kills it when the grace period is over: exit code 137, which is what a crash looks like."""
+    kills it when the grace period is over: exit code 137, which is what a crash looks like.
+
+    The writer loads its table from the catalog before it does anything else. While the catalog is
+    paused, it cannot get past that, so the stop finds it starting however long the stop takes."""
+    writer = container_of(lake_stack, WRITER)
     stack.compose(lake_stack, "--profile", "capture", "stop", WRITER)
+    starts = writer_starts(lake_stack)
     try:
-        stack.compose(lake_stack, "--profile", "capture", "start", WRITER)
+        stack.compose(lake_stack, "pause", CATALOG)
+        # `docker start` and not `docker compose start`, which would wait for the catalog first.
+        docker("start", writer)
         stopping = time.monotonic()
         stack.compose(lake_stack, "--profile", "capture", "stop", WRITER)
         took = time.monotonic() - stopping
 
+        assert writer_starts(lake_stack) == starts, "the writer had finished starting before the stop"
         state = writer_state(lake_stack)
         assert state["State"] == "exited"
         assert state["ExitCode"] != 137, f"Docker had to kill the writer, after {took:.0f} s"
     finally:
-        # Leave the stack with a writer that runs, and wait until this one says so.
+        # Leave the stack with a catalog and a writer that run, and wait until the writer says so.
+        if stack.compose(lake_stack, "ps", "--quiet", "--status", "paused", CATALOG).strip():
+            stack.compose(lake_stack, "unpause", CATALOG)
         starts = writer_starts(lake_stack)  # the process that was stopped may have got that far
         stack.compose(lake_stack, "--profile", "capture", "start", WRITER)
         deadline = time.monotonic() + TIMEOUT_SECONDS
