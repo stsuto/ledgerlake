@@ -29,7 +29,7 @@ Bronze holds change events in the order they arrived. The events of one source t
 
 - `lake/applier/assembly.py` has `assemble(rows, cursor)`. It sorts END markers by LSN, counts the distinct events of each transaction, and stops at the first transaction that is short. An event is identified by table, key and LSN. The key is part of it because one WAL record can hold several rows; the table, because one truncate can name several tables and has no key.
 - More distinct events than the marker counts raises `ValueError`. The counting rule itself would then be wrong, and no result could be trusted.
-- `lake/applier/silver_rows.py` has `silver_rows(transactions)`. A short table lists the operations silver takes; any other operation or table raises `UnsupportedChange`, with the transaction id. An update of `source_checkpoints` is refused too, although check C4 does not name it: nothing should ever make one.
+- `lake/applier/silver_rows.py` has `silver_rows(transactions)`. A short table lists the operations silver takes; any other operation or table raises `UnsupportedChange`, with the transaction id. An update of `source_checkpoints` is refused too: nothing should ever make one. Since milestone 3b, check C4 names it before it gets here.
 - Of each account only the newest image is kept, because an upsert rejects two rows with one key.
 - Integers are checked by exact type. PyArrow stores 1.5 in an integer column as 1 and raises no error. The full row contracts, C1 to C3, come in milestone 3b.
 

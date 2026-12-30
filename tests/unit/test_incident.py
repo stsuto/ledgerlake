@@ -389,7 +389,11 @@ def test_the_text_starts_with_what_failed_and_what_to_do(tmp_path: Path) -> None
     assert conclusion.startswith("# Run run1 was blocked: I1, S1 failed\n")
     assert "`resolve` can clear this. Look at source transaction 7, which is behind I1." in conclusion
     [command] = content["failed_checks"][0]["resolve_commands"]
-    assert f"{command}\nuv run ledgerlake run" in conclusion
+    assert "--yes" not in command
+    # `resolve` without --yes writes nothing, so a run right after it would be blocked again.
+    shown_first, after = conclusion.split(command)
+    assert "names the command that writes" in shown_first
+    assert "uv run ledgerlake run" in after
 
 
 @pytest.mark.parametrize(

@@ -48,7 +48,7 @@ The database does not check that an account's cached balance equals its lines: a
 ## 6. Interview questions
 
 1. **Why is there no service in front of the source database?** The project shows change capture and a gated lakehouse. A service would be a second, weaker copy of the companion project's core and would add nothing the lake needs.
-2. **Why a copy of the schema and not the other project's migrations?** Those need that project's roles and unrelated tables, and its schema was still under verification. A dated copy with five listed differences can be explained and does not move.
+2. **Why a copy of the schema and not the other project's migrations?** Those need that project's roles and unrelated tables, and its schema was still under verification. A dated copy with six listed differences can be explained and does not move.
 3. **What does the lake catch that the source database cannot?** A cached balance that disagrees with the journal lines. The database enforces balanced entries and append-only rows, but nothing ties the counter to the lines.
 4. **Why does the seeder write from several connections?** One connection produces transactions in a neat sequence. Interleaved transactions are what test assembly by source transaction, commit order and the checkpoint.
 5. **What happens when the other project changes its schema?** Nothing here. The source-schema check (C5) would block a run on an unexpected change only if the two were connected, which is out of scope for the MVP.

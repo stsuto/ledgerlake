@@ -9,6 +9,7 @@ from typing import Any
 
 from pyiceberg.catalog import Catalog
 
+from lake.applier.run_records import records
 from lake.settings import StackSettings
 from lake.tables import LakeNames
 from source.connection import APP, connect
@@ -85,3 +86,8 @@ def quarantined_entries(settings: StackSettings) -> set[str]:
         for row in source_rows(settings, "journal_entries")
         if row["business_key"].startswith("fault:")
     }
+
+
+def degraded_accounts(catalog: Catalog) -> set[int]:
+    """The accounts that the latest run names as degraded."""
+    return set(json.loads(records(catalog, NAMES)[-1]["degraded_accounts"]))

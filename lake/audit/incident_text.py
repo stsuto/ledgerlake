@@ -68,8 +68,10 @@ def _conclusion(report: dict[str, Any]) -> list[str]:
     checks = in_words(suspect["checks"])
     look = f"Look at source transaction {suspect['source_tx_id']}, which is behind {checks}."
     return [
-        f"**What to do:** {start} {look} If it is wrong, clear it, and run again:",
-        _code(f"{suspect['resolve']}\n{RUN_AGAIN}"),
+        f"**What to do:** {start} {look} This shows what it holds, and names the command that writes:",
+        _code(suspect["resolve"]),
+        "If the transaction is wrong, use that command, which has `--yes` at its end. Then run again:",
+        _code(RUN_AGAIN),
     ]
 
 
@@ -143,9 +145,10 @@ def _next_steps(report: dict[str, Any]) -> str:
         steps += [
             f"Look at what the source transaction did. For {first['source_tx_id']}:\n\n"
             + _code(first["show"]),
-            "If it is wrong, clear it with `resolve` and say why. The next run puts the whole source "
-            "transaction into quarantine and does not apply it. This cannot be taken back: the accounts "
-            "that it touches stay degraded, and I5 and S2 do not check them any more.",
+            "If it is wrong, clear it with `resolve` and say why. It writes only with `--yes`. The next "
+            "run puts the whole source transaction into quarantine and does not apply it. This cannot be "
+            "taken back: the accounts that it touches stay degraded, and I5 and S2 do not check them any "
+            "more.",
         ]
     if "C5" in failed:
         steps.append(

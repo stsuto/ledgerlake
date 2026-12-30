@@ -1,6 +1,6 @@
 # ADR-0014: quarantine, `resolve`, and what a run writes down when
 
-Date: 2026-12-29. Status: accepted for milestone 3b; the owner reviews it with the M3b check-in.
+Date: 2026-12-29. Status: accepted for milestone 3b; accepted by the owner. `--yes` was added in milestone 4, from question 2 of that check-in.
 
 ## 1. Context
 
@@ -33,7 +33,8 @@ ADR-0011 has the row contracts and C4, ADR-0012 the arithmetic of the quarantine
 - The order inside a run: set aside what is resolved, C4, the row contracts, write the rejected events, write the branches, audit, `publishing`.
 - The cursor of a run is the END marker of its checkpoint and not of the last transaction it applied. It therefore moves past everything the run quarantined.
 - `lake/applier/resolve.py` appends one row to `ops.resolutions` and changes nothing else. The next run does the rest. It takes the lock without waiting, and refuses while a `publishing` record is open, because the transaction could be in that publish.
-- `resolve` prints what the transaction holds: its events by table and its business keys. The spec's check stops an id that is not waiting. It cannot stop a mistyped id that is waiting too, and this shows it to the person.
+- **`resolve` writes only with `--yes`.** Without it, the command shows what the transaction holds: its events by table, its business keys, its amounts and its balances. The spec's check stops an id that is not waiting. It cannot stop a mistyped id that is waiting too, and this shows it to the person before anything counts. The verifier of milestone 3b quarantined a sound transaction in this way. A question on the terminal ("are you sure?") was the alternative. It needs someone at the keyboard, and it would be answered without reading.
+- Both ways call the same function, `resolve(..., write=...)`, so what is refused with `--yes` is refused without it.
 - `ledgerlake dev fault <kind>` writes a fault from the command line. The scenarios call the same functions, and so will the demo.
 
 **How it is tested.** A quarantine cannot be undone, and most end-to-end tests compare silver with the source row for row. Tests that quarantine something on the real pipeline therefore run on a second compose stack, `fault_stack`. The others use a lake of their own, fed with the recorded stream.
@@ -60,6 +61,7 @@ Each of these was tried, and the named tests failed. They are in `tests/integrat
 | `resolve`: do not take the lock, or do not look for an open publish | `test_resolve_refuses_while_the_cursor_can_move` |
 | `resolve`: accept an id below the cursor | `test_resolve_refuses_an_id_that_is_not_waiting` |
 | `resolve`: append a second row for the same transaction | `test_a_transaction_is_resolved_once_and_with_a_reason` |
+| `resolve`: write without `--yes` | `test_looking_at_a_transaction_writes_nothing_and_refuses_what_resolve_refuses`, and `tests/scenarios/test_03_unbalanced_entry.py` on the command itself |
 
 ## 6. Interview questions
 

@@ -1,0 +1,197 @@
+   2.49 
+   2.49 > uv run ledgerlake dev up
+   4.85 dev up: 1. start Postgres, Kafka, Silo and Lakekeeper
+  15.24 dev up: 2. create the roles, apply the source schema
+  15.34 dev up: 3. create the publication and the replication slot
+  15.42 dev up: 4. create the topics
+  15.54 dev up: 5. ledgerlake init
+  16.82 init: DuckDB extensions installed, checksums match
+  16.82 init: warehouse and lake tables present
+  16.82 dev up: 6. insert the platform accounts
+  16.85 dev up: 7. start Debezium and the bronze writer
+  27.95 dev up: done in 23 s; Debezium is reading the change stream
+  28.19 
+  28.19 
+  28.19 === Scenario 1: events delivered twice
+  28.19 
+  28.19 > uv run ledgerlake dev seed --operations 10
+  31.82 dev seed: seed 4078213253, 29 entries posted on 4 connections
+  31.82   CAPTURE    posted             19
+  31.82   PAYOUT     insufficient_funds 7
+  31.82   PAYOUT     posted             4
+  31.82   REVERSAL   posted             2
+  31.82   REVERSAL   target_missing     4
+  31.82   SETTLEMENT posted             4
+  31.89 
+  31.89 Wait until all of it is in bronze, and then send every message again:
+  33.70 
+  33.70 > uv run ledgerlake dev fault redelivery
+  36.53 dev fault: 301 messages sent to Kafka a second time
+  37.21   ok: bronze holds every change at least twice: 602 rows for 301 changes
+  37.21 
+  37.21 > uv run ledgerlake run
+  42.64 run e238bf36d3954bc69289a952f7ec22f4: published, 45 source transactions
+  43.36   ok: the run is recorded as complete
+  43.43   ok: silver.journal_entries has each of the 29 rows of Postgres once
+  43.46   ok: silver.journal_lines has each of the 79 rows of Postgres once
+  43.46 
+  43.46 The same again, after the run that applied them:
+  43.47 
+  43.47 > uv run ledgerlake dev fault redelivery
+  46.64 dev fault: 605 messages sent to Kafka a second time
+  47.78   ok: bronze has got more copies of each
+  47.78 
+  47.78 > uv run ledgerlake run
+  52.76 run 3a9d4dedf3f7455286b432f48edd125f: published, 1 source transactions
+  52.90   ok: the run is recorded as complete
+  52.91   ok: no silver table has moved
+  52.97   ok: silver.journal_entries has each of the 29 rows of Postgres once
+  52.99   ok: silver.journal_lines has each of the 79 rows of Postgres once
+  52.99 
+  52.99 
+  52.99 === Scenario 2: the bronze writer is killed right after its commit
+  52.99 
+  52.99 Stop the writer's container, and write traffic that it does not see:
+  53.92 
+  53.92 > uv run ledgerlake dev seed --operations 10
+  56.36 dev seed: seed 4147818551, 27 entries posted on 4 connections
+  56.36   CAPTURE    posted             16
+  56.36   PAYOUT     insufficient_funds 9
+  56.36   PAYOUT     posted             1
+  56.36   REVERSAL   posted             5
+  56.36   REVERSAL   target_missing     4
+  56.36   SETTLEMENT posted             5
+  57.47 
+  57.47 Start a writer that dies between its Iceberg commit and its next poll:
+  63.11 bronze writer: starting at {"ledger.public.accounts/0": 416, "ledger.public.journal_entries/0": 116, "ledger.public.journal_lines/0": 316, "ledger.public.source_checkpoints/0": 7, "ledger.transaction/0": 358}
+  63.11 crash point bronze.after_commit: stopping the process
+  63.11   ok: the writer died at its crash point
+  63.14   ok: its last batch is in bronze
+  63.14 
+  63.14 Start the container again. It reads from the table how far the dead writer got:
+  65.53 
+  65.53 > uv run ledgerlake run
+  72.17 run 06f30cd00f854c38bea7c968e1d08c9f: published, 40 source transactions
+  72.95   ok: no (topic, partition, offset) is in bronze twice, of 1479
+  73.04   ok: silver.journal_entries has each of the 56 rows of Postgres once
+  73.06   ok: silver.journal_lines has each of the 152 rows of Postgres once
+  73.06 
+  73.06 
+  73.06 === Scenario 3: an unbalanced entry in the source
+  73.08 
+  73.08 > uv run ledgerlake dev fault unbalanced
+  76.49 dev fault: unbalanced, journal entry 63c8bf14-2f00-4406-a522-5e76e2cc6dca
+  76.57 
+  76.57 > uv run ledgerlake run
+  81.94 run acc28a122b8f4b92a02c97beefc1c183: blocked, 6 source transactions
+  81.94   failed checks: I1, I6
+  81.94   incident report: C:\Users\User\VSCodeProjects\ledgerlake\reports\incidents\acc28a122b8f4b92a02c97beefc1c183.md
+  82.49   ok: the run is recorded as blocked
+  82.49   ok: I1 and I6 failed
+  82.49   ok: I7 and S2 ran, and passed
+  82.50   ok: no silver table has moved
+  82.51 
+  82.51 The incident report names source transaction 877. Look at it first:
+  82.51 
+  82.51 > uv run ledgerlake resolve --source-tx 877 --reason "debits and credits differ"
+  87.11 source transaction 877 is waiting to be applied. It holds:
+  87.11   accounts u           2
+  87.11   journal_entries c    1
+  87.11   journal_lines c      2
+  87.11   entry with business key 'fault:unbalanced:63c8bf14-2f00-4406-a522-5e76e2cc6dca'
+  87.11 ┌─────────────────┬─────────┬───────────────────────┬─────────┬─────────┬────────────┬─────────┬─────────────┬─────────┐
+  87.11 │  source_table   │   op    │          id           │ account │  side   │ old_amount │ amount  │ old_balance │ balance │
+  87.11 │     varchar     │ varchar │        varchar        │ varchar │ varchar │  varchar   │ varchar │   varchar   │ varchar │
+  87.11 ├─────────────────┼─────────┼───────────────────────┼─────────┼─────────┼────────────┼─────────┼─────────────┼─────────┤
+  87.11 │ journal_entries │ c       │ 63c8bf14-2f00-4406-a5 │ NULL    │ NULL    │ NULL       │ NULL    │ NULL        │ NULL    │
+  87.11 │                 │         │ 22-5e76e2cc6dca       │         │         │            │         │             │         │
+  87.11 ├─────────────────┼─────────┼───────────────────────┼─────────┼─────────┼────────────┼─────────┼─────────────┼─────────┤
+  87.11 │ journal_lines   │ c       │ 159                   │ 57      │ DEBIT   │ NULL       │ 100     │ NULL        │ NULL    │
+  87.11 ├─────────────────┼─────────┼───────────────────────┼─────────┼─────────┼────────────┼─────────┼─────────────┼─────────┤
+  87.11 │ journal_lines   │ c       │ 160                   │ 58      │ CREDIT  │ NULL       │ 90      │ NULL        │ NULL    │
+  87.11 ├─────────────────┼─────────┼───────────────────────┼─────────┼─────────┼────────────┼─────────┼─────────────┼─────────┤
+  87.11 │ accounts        │ u       │ 57                    │ NULL    │ NULL    │ NULL       │ NULL    │ 9710        │ 9610    │
+  87.11 ├─────────────────┼─────────┼───────────────────────┼─────────┼─────────┼────────────┼─────────┼─────────────┼─────────┤
+  87.11 │ accounts        │ u       │ 58                    │ NULL    │ NULL    │ NULL       │ NULL    │ 9710        │ 9800    │
+  87.11 └─────────────────┴─────────┴───────────────────────┴─────────┴─────────┴────────────┴─────────┴─────────────┴─────────┘
+  87.11 
+  87.11 Nothing was written. A resolution cannot be taken back: the next run would put all of this
+  87.11 into quarantine for good. If that is right:
+  87.11   uv run ledgerlake resolve --source-tx 877 --reason "debits and credits differ" --yes
+  87.24   ok: `resolve` without --yes has written nothing
+  87.24 
+  87.24 > uv run ledgerlake resolve --source-tx 877 --reason "debits and credits differ" --yes
+  90.77 source transaction 877 is resolved; the next run moves it to quarantine. It holds:
+  90.77   accounts u           2
+  90.77   journal_entries c    1
+  90.77   journal_lines c      2
+  90.77   entry with business key 'fault:unbalanced:63c8bf14-2f00-4406-a522-5e76e2cc6dca'
+  90.85 
+  90.85 > uv run ledgerlake run
+  98.39 run 52354284d0f14ee0bf768f87fda7c731: published, 6 source transactions
+  98.39   quarantined source transaction 877 (resolve): debits and credits differ
+  98.54   ok: the run is recorded as complete
+  98.54   ok: the entry is in quarantine
+  98.63   ok: silver.journal_entries has each of the 59 rows of Postgres once, except the 1 in quarantine
+  98.65   ok: silver.journal_lines has each of the 160 rows of Postgres once, except the 2 in quarantine
+  98.65 
+  98.65 
+  98.65 === Scenario 4: a journal line on an account that does not exist
+  98.65 
+  98.65 > uv run ledgerlake dev fault missing-account
+ 101.30 dev fault: missing-account, journal entry 0e3b9dd9-e983-4081-a188-b3331ee3f003
+ 101.92 
+ 101.92 > uv run ledgerlake dev seed --operations 5
+ 105.83 dev seed: seed 524403570, 15 entries posted on 4 connections
+ 105.83   CAPTURE    posted             10
+ 105.83   PAYOUT     insufficient_funds 2
+ 105.83   PAYOUT     posted             1
+ 105.83   REVERSAL   posted             2
+ 105.83   REVERSAL   target_missing     3
+ 105.83   SETTLEMENT posted             2
+ 106.34 
+ 106.34 > uv run ledgerlake run
+ 112.80 run 0f1d83abefde418fae96fdc136eb0889: published, 29 source transactions
+ 112.80   quarantined source transaction 887 (C3): journal_lines {"id":167}: account -1 does not exist
+ 113.01   ok: the run is recorded as complete
+ 113.01   ok: one source transaction is in quarantine
+ 113.01   ok: check C3 rejected it
+ 113.02   ok: the rest of the run is published
+ 113.14   ok: silver.journal_entries has each of the 77 rows of Postgres once, except the 2 in quarantine
+ 113.17   ok: silver.journal_lines has each of the 209 rows of Postgres once, except the 4 in quarantine
+ 113.17 
+ 113.17 
+ 113.17 === Scenario 5: query the past
+ 113.17 
+ 113.17 What is published now:
+ 113.17 
+ 113.17 > uv run ledgerlake query "SELECT a.code, sum(CASE WHEN l.side = a.normal_side THEN l.amount_minor ELSE -l.amount_minor END) AS balance_minor FROM silver.journal_lines AS l JOIN silver.accounts AS a ON a.id = l.account_id WHERE a.merchant_id IS NULL AND a.currency = 'EUR' GROUP BY a.code ORDER BY a.code"
+ 117.22 ┌──────────────────────┬───────────────┐
+ 117.22 │         code         │ balance_minor │
+ 117.22 │       varchar        │    int128     │
+ 117.22 ├──────────────────────┼───────────────┤
+ 117.22 │ BANK_CASH            │        370412 │
+ 117.22 │ FEE_REVENUE          │          9271 │
+ 117.22 │ PROCESSOR_RECEIVABLE │        -84589 │
+ 117.22 └──────────────────────┴───────────────┘
+ 117.22 
+ 117.33 
+ 117.33 And after the first run of this demo, whose lines are snapshot 5086414994757796595:
+ 117.33 
+ 117.33 > uv run ledgerlake query "SELECT a.code, sum(CASE WHEN l.side = a.normal_side THEN l.amount_minor ELSE -l.amount_minor END) AS balance_minor FROM silver.journal_lines AS l AT (VERSION => 5086414994757796595) JOIN silver.accounts AS a ON a.id = l.account_id WHERE a.merchant_id IS NULL AND a.currency = 'EUR' GROUP BY a.code ORDER BY a.code"
+ 121.20 ┌──────────────────────┬───────────────┐
+ 121.20 │         code         │ balance_minor │
+ 121.20 │       varchar        │    int128     │
+ 121.20 ├──────────────────────┼───────────────┤
+ 121.20 │ BANK_CASH            │        258497 │
+ 121.20 │ FEE_REVENUE          │          2777 │
+ 121.20 │ PROCESSOR_RECEIVABLE │       -196809 │
+ 121.20 └──────────────────────┴───────────────┘
+ 121.20 
+ 121.79   ok: the balances have changed since
+ 121.84   ok: the balances of now are those that Postgres had at the latest run
+ 121.85   ok: the balances of then are those that Postgres had at the first run
+ 121.89 
+ 121.89 All five scenarios went as SPEC.md expects, in 119 s.
+ 121.89 The stack is still running. Look around with `uv run ledgerlake query`, and remove it with
+ 121.89 `uv run ledgerlake dev down`.

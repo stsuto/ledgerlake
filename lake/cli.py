@@ -3,13 +3,14 @@
 Every developer command is `uv run ledgerlake dev ...`, so that the same line works in
 PowerShell and on Linux CI. There is no Makefile.
 
-`dev up`, `dev seed`, `dev fault` and `dev down` run the stack; `init`, `run` and `resolve` are the
-lake's own steps. `dev demo` arrives in milestone 4.
+`dev up`, `dev seed`, `dev fault`, `dev demo` and `dev down` run the stack; `init`, `run`, `resolve`
+and `query` are the lake's own steps.
 """
 
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -17,17 +18,19 @@ from collections.abc import Sequence
 import psycopg
 from pyiceberg.exceptions import CommitFailedException
 
+from lake import demo, stack
 from lake import setup as lake_setup
-from lake import stack
 from lake.applier.checkpoint import TIMEOUT_SECONDS, CheckpointNotCaptured, LedgerBusy
 from lake.applier.contracts import shown
 from lake.applier.lock import AnotherRunIsActive
 from lake.applier.publish import PublishRejected
 from lake.applier.resolve import ResolveRefused, resolve
 from lake.applier.run import Outcome, run
+from lake.audit.incident import transaction_query
 from lake.catalog import connect_catalog
+from lake.query import connect_lake, print_query, query, use_utf8
 from lake.settings import REPO_ROOT as REPO_ROOT
-from lake.settings import load_lake_settings, load_stack_settings
+from lake.settings import StackSettings, load_lake_settings, load_stack_settings
 from lake.tables import LakeNames
 from source.seeder.faults import FAULTS
 from source.seeder.traffic import DEFAULT_CONNECTIONS
@@ -35,8 +38,11 @@ from source.seeder.traffic import DEFAULT_CONNECTIONS
 # The two test layers that need the compose stack (SPEC.md, "Testing and CI").
 COMPOSE_BACKED_LAYERS = ("tests/integration", "tests/scenarios")
 
+# Text that PowerShell and bash both leave as it is between double quotes.
+PLAIN_REASON = re.compile(r"[\w .,:;()/#+-]+", re.ASCII)
 
-def main(argv: Sequence[str] | None = None) -> int:
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ledgerlake")
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -48,6 +54,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     test.add_argument("pytest_args", nargs="*", help="passed on to pytest, after `--`")
 
     dev_commands.add_parser("up", help="start the stack and set it up; can be run again")
+    dev_commands.add_parser("demo", help="start the stack and play the five failure scenarios")
     dev_commands.add_parser("down", help="stop the stack and delete all its volumes")
     seed = dev_commands.add_parser("seed", help="write traffic to the source")
     seed.add_argument("--seed", type=int, help="repeat the plan of an earlier run; random if left out")
@@ -71,19 +78,34 @@ def main(argv: Sequence[str] | None = None) -> int:
     resolve_command = commands.add_parser("resolve", help="clear a source transaction that blocks every run")
     resolve_command.add_argument("--source-tx", type=int, required=True, metavar="ID")
     resolve_command.add_argument("--reason", required=True, metavar="TEXT")
+    resolve_command.add_argument(
+        "--yes", action="store_true", help="write it; without this, only show what the transaction holds"
+    )
 
-    args = parser.parse_args(argv)
+    query_command = commands.add_parser("query", help="one SQL query on the published tables; cannot write")
+    query_command.add_argument("sql", help='for example "SELECT count(*) FROM silver.journal_lines"')
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    use_utf8()
+    args = build_parser().parse_args(argv)
     if args.command == "init":
         lake_setup.init(load_stack_settings())
         return 0
     if args.command == "run":
         return run_once(checkpoint_timeout=args.checkpoint_timeout)
     if args.command == "resolve":
-        return resolve_once(source_tx=args.source_tx, reason=args.reason)
+        return resolve_once(source_tx=args.source_tx, reason=args.reason, yes=args.yes)
+    if args.command == "query":
+        return print_query(load_lake_settings(), args.sql)
     if args.dev_command == "lint":
         return lint()
     if args.dev_command == "test":
         return run_tests(fast=args.fast, pytest_args=args.pytest_args)
+    if args.dev_command == "demo":
+        return play_demo()
     if args.dev_command == "up":
         stack.up(load_stack_settings())
     elif args.dev_command == "down":
@@ -142,22 +164,52 @@ def run_once(*, checkpoint_timeout: int) -> int:
     return 1 if result.outcome is Outcome.BLOCKED else 0
 
 
-def resolve_once(*, source_tx: int, reason: str) -> int:
+def resolve_once(*, source_tx: int, reason: str, yes: bool) -> int:
+    """Without `yes`, show the transaction and write nothing. The id is typed by hand and the write
+    cannot be taken back, so a person sees first which transaction it is."""
     settings = load_stack_settings()
     catalog = connect_catalog(settings.lake)
     try:
-        resolution = resolve(catalog, LakeNames(), settings.source, source_tx, reason)
+        resolution = resolve(catalog, LakeNames(), settings.source, source_tx, reason, write=yes)
     except (ResolveRefused, AnotherRunIsActive) as error:
         print(f"resolve refused: {error}")
         return 1
     except psycopg.OperationalError as error:
         print(f"resolve failed: the source database: {error}")
         return 1
-    print(f"source transaction {source_tx} is resolved; the next run moves it to quarantine. It holds:")
+    if yes:
+        print(f"source transaction {source_tx} is resolved; the next run moves it to quarantine. It holds:")
+    else:
+        print(f"source transaction {source_tx} is waiting to be applied. It holds:")
     for change, count in sorted(resolution.changes.items()):
         print(f"  {change:<20} {count}")
     for key in resolution.business_keys:
         print(f"  entry with business key {shown(key)}")
+    if not yes:
+        show_transaction(settings, source_tx)
+        print("Nothing was written. A resolution cannot be taken back: the next run would put all of this")
+        print("into quarantine for good. If that is right:")
+        if PLAIN_REASON.fullmatch(reason):
+            print(f'  uv run ledgerlake resolve --source-tx {source_tx} --reason "{reason}" --yes')
+        else:
+            print("  the same command again, with --yes at its end")
+    return 0
+
+
+def show_transaction(settings: StackSettings, source_tx: int) -> None:
+    """Its amounts and balances, as a table: the numbers by which a person decides."""
+    with connect_lake(settings.lake) as conn:
+        print(query(conn, transaction_query(LakeNames(), source_tx)))
+
+
+def play_demo() -> int:
+    try:
+        demo.play(load_stack_settings())
+    except (demo.DemoStopped, TimeoutError, CheckpointNotCaptured, LedgerBusy, AnotherRunIsActive) as error:
+        print(f"\ndemo stopped: {error}")
+        print("If the stack held a blocked source transaction before, start from an empty one:")
+        print("`uv run ledgerlake dev down`, then the demo again.")
+        return 1
     return 0
 
 

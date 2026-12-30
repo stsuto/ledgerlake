@@ -1,7 +1,10 @@
 """`ledgerlake resolve`: clear a source transaction that blocks every run.
 
-It changes no data. It appends one row that says "do not apply this one, and here is why", and the
+It changes no silver table. It appends one row that says "do not apply this one, and here is why", and the
 next run moves the transaction to quarantine. Bronze still has it.
+
+A resolution cannot be taken back, so the command writes only with `--yes`. Without it, the same
+function runs with `write=False`: a person sees the transaction, or the refusal, before anything counts.
 """
 
 from __future__ import annotations
@@ -33,10 +36,18 @@ class Resolution:
 
 
 def resolve(
-    catalog: Catalog, names: LakeNames, source: SourceSettings, source_tx_id: int, reason: str
+    catalog: Catalog,
+    names: LakeNames,
+    source: SourceSettings,
+    source_tx_id: int,
+    reason: str,
+    *,
+    write: bool = True,
 ) -> Resolution:
     """Refuses while a run is active (`AnotherRunIsActive`): it could publish the transaction, and
-    move the cursor past it, between the look and the write below."""
+    move the cursor past it, between the look and the write below.
+
+    With `write=False` it refuses in the same cases and writes nothing."""
     if not reason.strip():
         raise ResolveRefused("a reason is needed: it is all that later explains the missing entry")
     with run_lock(source):
@@ -51,13 +62,14 @@ def resolve(
             )
         if (source_tx_id, marker["lsn"]) in resolutions(catalog, names):
             raise ResolveRefused(f"source transaction {source_tx_id} is resolved already")
-        row = {
-            "source_tx_id": source_tx_id,
-            "end_lsn": marker["lsn"],
-            "reason": reason,
-            "resolved_at": datetime.now(UTC),
-        }
-        catalog.load_table(names.resolutions).append(arrow_table(RESOLUTIONS, [row]))
+        if write:
+            row = {
+                "source_tx_id": source_tx_id,
+                "end_lsn": marker["lsn"],
+                "reason": reason,
+                "resolved_at": datetime.now(UTC),
+            }
+            catalog.load_table(names.resolutions).append(arrow_table(RESOLUTIONS, [row]))
     events = events_of(catalog, names, source_tx_id)
     keys = [event.after["business_key"] for event in events if event.after and "business_key" in event.after]
     return Resolution(

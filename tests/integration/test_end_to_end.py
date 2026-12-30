@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 
+import duckdb
 import pytest
 
 from lake import stack
@@ -100,6 +101,46 @@ def test_duckdb_reads_the_published_tables_through_the_catalog(lake_stack: Stack
     with connect_lake(lake_stack.lake) as conn:
         rows = conn.execute("SELECT id, balance_minor FROM silver.accounts ORDER BY id").fetchall()
     assert rows == [(row["id"], row["balance_minor"]) for row in source_rows(lake_stack, "accounts")]
+
+
+def test_the_query_command_prints_what_is_published(lake_stack: StackSettings) -> None:
+    ledgerlake(lake_stack, "run")
+    accounts = len(source_rows(lake_stack, "accounts"))
+
+    output = ledgerlake(lake_stack, "query", "SELECT count(*) AS accounts FROM silver.accounts")
+
+    assert str(accounts) in output.split()
+    output = ledgerlake(lake_stack, "query", "SELECT nothing FROM silver.accounts", exit_code=1)
+    assert "query failed: " in output
+    assert "Traceback" not in output
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "UPDATE silver.accounts SET balance_minor = 0",
+        "DELETE FROM silver.accounts",
+        "INSERT INTO silver.accounts SELECT * FROM silver.accounts",
+        "DROP TABLE silver.accounts",
+    ],
+)
+def test_a_query_cannot_change_a_published_table(lake_stack: StackSettings, sql: str) -> None:
+    """DuckDB's extension can write to Iceberg. `main` would then change without an audit."""
+    catalog = connect_catalog(lake_stack.lake)
+    before = main_snapshots(catalog, LakeNames())
+    assert len(before) == 3
+
+    output = ledgerlake(lake_stack, "query", sql, exit_code=1)
+
+    assert "read-only" in output
+    assert main_snapshots(catalog, LakeNames()) == before
+
+
+def test_the_attached_catalog_is_read_only(lake_stack: StackSettings) -> None:
+    """The second barrier, for what gets past the first one, such as an UPDATE inside a WITH."""
+    ledgerlake(lake_stack, "run")  # DuckDB cannot read a table that never had a row
+    with connect_lake(lake_stack.lake) as conn, pytest.raises(duckdb.Error, match="read-only"):
+        conn.execute("UPDATE silver.accounts SET balance_minor = 0")
 
 
 def test_a_table_that_never_had_a_row_gets_an_explanation(lake_stack: StackSettings) -> None:

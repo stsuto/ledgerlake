@@ -119,7 +119,7 @@ def _to_look_at(incident: Incident, findings: Sequence[Finding]) -> list[dict[st
     for transaction in incident.transactions:
         tx = transaction.source_tx_id
         if checks := [finding.check for finding in findings if tx in finding.to_resolve]:
-            query = _transaction_query(incident.names, tx)
+            query = transaction_query(incident.names, tx)
             found.append(
                 {
                     "source_tx_id": tx,
@@ -182,7 +182,8 @@ def _reproduce(incident: Incident, check: str) -> tuple[str, str]:
     return query, lake_command(query)
 
 
-def _transaction_query(names: LakeNames, source_tx_id: int) -> str:
+def transaction_query(names: LakeNames, source_tx_id: int) -> str:
+    """What one source transaction did, one row per change. `ledgerlake resolve` shows it too."""
     # Single fields, not the row images: DuckDB cuts long text off when it prints a table, and the
     # amounts are what a person has to see before a `resolve` that cannot be taken back.
     return (
@@ -190,6 +191,9 @@ def _transaction_query(names: LakeNames, source_tx_id: int) -> str:
         "coalesce(after, before) ->> 'account_id' AS account, coalesce(after, before) ->> 'side' AS side, "
         "before ->> 'amount_minor' AS old_amount, after ->> 'amount_minor' AS amount, "
         "before ->> 'balance_minor' AS old_balance, after ->> 'balance_minor' AS balance "
+        # Distinct: bronze holds a change twice if it was delivered twice, and an entry would then
+        # seem to have twice its lines.
+        "FROM (SELECT DISTINCT source_table, op, lsn, before, after "
         f"FROM {names.bronze_events} "
-        f"WHERE source_tx_id = {source_tx_id} AND source_table <> '_transaction' ORDER BY lsn"
+        f"WHERE source_tx_id = {source_tx_id} AND source_table <> '_transaction') ORDER BY lsn"
     )
