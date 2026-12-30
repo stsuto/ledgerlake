@@ -1,8 +1,8 @@
 # Ledger-to-lakehouse: project spec
 
-Spec version 0.12 · 2026-12-30 · this file is the source of truth for the repo
+Spec version 0.13 · 2026-12-30 · this file is the source of truth for the repo
 
-Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. Version 0.7 adds the command `ledgerlake query`, from `docs/checkins/M2-answers.md`. Version 0.8 fills gaps that milestone 3a found: which unfinished publish a run recovers, how a publish is closed exactly once, where C5 runs and what it covers, and that every run applies at least its own checkpoint. Version 0.9 fills gaps that milestone 3b found: C4 runs before the row contracts and before anything is written, how a changed row counts in a quarantined transaction, what `resolve` refuses, which failures it can clear, and the command `dev fault`. No acceptance criterion changed in any of the four. Version 0.10 adds the option `--yes` to `resolve`, from `docs/checkins/M3b-answers.md`. Version 0.11 fills gaps that milestone 4 found: `ledgerlake query` cannot write, what `resolve` shows, and how the demo is played and checked. No acceptance criterion changed. Version 0.12 applies `docs/checkins/M4-answers.md`: the README names the companion repository without a link, and the repository has a licence.
+Version 0.2 applied the first spec review (`docs/checkins/M0-spec-review.md`, findings F1 to F20). Version 0.3 applied the second (`docs/checkins/M0-spec-review-2.md`, findings F21 to F35). The owner's answers to both are in `docs/checkins/M0-spec-review-answers.md`. Version 0.4 applies the results of the spike, which are recorded in ADR-0001 and `docs/checkins/M0.md`. Version 0.5 applies milestone 1 (`docs/checkins/M1.md` and `M1-answers.md`): the balance check has a fixed `search_path`, and "Source contract" says for which roles the database's rules hold. Version 0.6 fills gaps that milestone 2 found: when a lost slot may not be created again, how the bronze writer reaches object storage, which run states milestone 2 writes, and which changes it refuses. Version 0.7 adds the command `ledgerlake query`, from `docs/checkins/M2-answers.md`. Version 0.8 fills gaps that milestone 3a found: which unfinished publish a run recovers, how a publish is closed exactly once, where C5 runs and what it covers, and that every run applies at least its own checkpoint. Version 0.9 fills gaps that milestone 3b found: C4 runs before the row contracts and before anything is written, how a changed row counts in a quarantined transaction, what `resolve` refuses, which failures it can clear, and the command `dev fault`. No acceptance criterion changed in any of the four. Version 0.10 adds the option `--yes` to `resolve`, from `docs/checkins/M3b-answers.md`. Version 0.11 fills gaps that milestone 4 found: `ledgerlake query` cannot write, what `resolve` shows, and how the demo is played and checked. No acceptance criterion changed. Version 0.12 applies `docs/checkins/M4-answers.md`: the README names the companion repository without a link, and the repository has a licence. Version 0.13 prepares milestone 5, with the findings F36 to F45 of its review (`docs/checkins/M5-spec-review.md`) applied, except the switch in the bronze writer that F36 proposes; the owner's answers are in `docs/checkins/M5-spec-review-answers.md`. It gives the milestone its acceptance criteria and splits it in two, tells apart two source transactions with the same id, adds `ledgerlake status`, defines `ledgerlake migrate`, and moves snapshot expiry and compaction out of scope. No criterion of an earlier milestone changes.
 
 ## Summary and goals
 
@@ -86,13 +86,14 @@ The code splits into four Python packages in one repo: `source` (the schema and 
 | `uv run ledgerlake dev seed` | Writes traffic to the source |
 | `uv run ledgerlake dev fault` | Writes one of the faults under "Seeder" to the source, or sends messages to Kafka again |
 | `uv run ledgerlake dev down` | Stops the stack and deletes all its volumes together |
-| `uv run ledgerlake dev demo` | Starts the stack, seeds traffic and plays the MVP scenarios |
+| `uv run ledgerlake dev demo` | Starts the stack, seeds traffic and plays the failure scenarios: 1 to 5 in the MVP, all nine from milestone 5b |
 | `uv run ledgerlake dev test` | Runs every test layer. `--fast` leaves out the two compose-backed layers and every other test that needs the stack |
 | `uv run ledgerlake dev lint` | Runs ruff and mypy |
 | `uv run ledgerlake init` | Creates the lake tables |
 | `uv run ledgerlake run` | One applier and audit run |
 | `uv run ledgerlake resolve` | Shows a source transaction that blocks every run. With `--yes`, clears it |
-| `uv run ledgerlake migrate` | Applies an additive schema change to silver. Built in milestone 5 |
+| `uv run ledgerlake migrate` | Adds to silver the columns that the contract declares and silver does not have yet. Built in milestone 5b |
+| `uv run ledgerlake status` | Says how old the published data is, and whether the latest `complete` run brought an unusual number of lines. It writes nothing. Built in milestone 5b |
 | `uv run ledgerlake query` | Runs one SQL query on the published tables and prints the result. It cannot write. `python -m lake.query`, which the incident reports use, is the same |
 
 `dev up` does the following, and skips a step whose result already exists, so it can be run again after a stop:
@@ -187,7 +188,7 @@ A reversal’s `business_key` is `reversal:<entry id>`, so two connections that 
 
 Traffic comes from several connections, four by default, each writing in its own transactions. Interleaved source transactions are what make assembly, commit order and the checkpoint worth testing. The seeder takes a random seed, so a run of traffic can be repeated.
 
-Faults are injected upstream of bronze, never into it.
+Faults are injected upstream of bronze, never into it. Scenarios 2 and 6 change how the bronze writer runs and nothing that it writes.
 
 In Postgres:
 
@@ -196,7 +197,11 @@ In Postgres:
 | Unbalanced entry | Superuser session with `session_replication_role = replica` | Debits and credits differ. The counters are updated to match the lines |
 | Line on a missing account | The same kind of session | A balanced entry with one line on account id `-1` and one on a fault merchant’s account, whose counter is updated |
 | Missing counter updates | `ledger_app`, an ordinary session | A balanced entry whose account counters are not updated. The database accepts it |
-| Delete of a journal line | Superuser session, as above | Built in milestone 5 |
+| Delete of a journal line | Superuser session, as above | A balanced entry between two fault merchants, written like any other, and then a second transaction that deletes one of its lines and nothing else. `dev fault` writes both, one after the other |
+| New nullable column | `ledger_owner` for the column, `ledger_app` for the entry | Adds `journal_lines.memo` if it is not there, then writes a balanced entry between two fault merchants, with a memo on each line |
+| Changed column type | `ledger_owner` for the type, `ledger_app` for the entry | Opens and funds two fault merchants, changes `journal_lines.amount_minor` to `numeric(20,2)`, and then writes a balanced entry between the two, with whole amounts. The funding comes first, because it touches platform accounts. A second command puts `bigint` back |
+
+The first three are part of the MVP. The delete and the changed type are built in milestone 5a, the new column in 5b. Their names in `dev fault` are `delete-line`, `change-type` with `restore-type`, and `new-column`.
 
 `session_replication_role = replica` turns off triggers and foreign keys, so Debezium captures a real source transaction with real markers. It does not turn off `CHECK` or `UNIQUE` constraints.
 
@@ -219,7 +224,7 @@ Change capture:
 - The captured tables have `REPLICA IDENTITY FULL`, so the `before` image of an update is complete. `tombstones.on.delete` is off.
 - One journal entry is one source transaction in the stream: one insert on `journal_entries`, its inserts on `journal_lines`, and one update on `accounts` for each account it touches.
 
-Four Debezium settings are set explicitly, because their defaults are wrong for this design (F25):
+Five Debezium settings are set explicitly, because their defaults are wrong for this design (F25; the last one is added in milestone 5a):
 
 | Setting | Value | Why |
 | --- | --- | --- |
@@ -227,6 +232,7 @@ Four Debezium settings are set explicitly, because their defaults are wrong for 
 | `slot.name` | The slot created in setup | The default name would make Debezium create a second slot at the current position |
 | `publication.autocreate.mode` | `disabled` | A wrong publication name stops the connector instead of creating a publication for all tables |
 | `skipped.operations` | `none` | By default truncates are dropped, and a truncate would then never reach bronze |
+| `decimal.handling.mode` | `string` | No captured column is a decimal, until somebody changes the type of `amount_minor`. An entry written in that time goes to quarantine on C2 later, and S1 has to take its amount off the checkpoint’s. As text, such as `100.00`, S1 can read it: DuckDB’s cast to an integer takes it as 100. By default it arrives as encoded bytes, which S1 cannot read. Every later run would then be blocked, and `resolve` could not help |
 
 Bronze table `bronze.cdc_events` has one fixed envelope schema for every source table:
 
@@ -272,15 +278,15 @@ One run of `ledgerlake run`:
 
 1. **Recover.** If a `publishing` record has no later record of the same run, finish that publish first, skipping each table whose `main` is already the target. Then drop every `audit_*` branch. The rule looks at that run’s own records and not at the newest record of all, because a run that lost its lock can append `blocked` after another run’s `publishing`.
 2. **Checkpoint.** Write a checkpoint in the source, which includes the source schema check C5 (see "Checkpoints"). Then wait until its source transaction and every earlier one are complete in bronze. If that does not happen within the configured time (`ledgerlake run --checkpoint-timeout`, 120 seconds by default), the run fails: it exits non-zero without a run record, and `main` is untouched. The same time limits the wait for each of the checkpoint’s table locks. Then check the advisory lock, because this wait is the longest part of a run: a run that has lost it appends `blocked` and writes nothing to the silver tables.
-3. **Read.** The run’s cursor is a single number: the `lsn` of the END marker of the last applied source transaction, taken from the latest `complete` run record. Take the END markers with a higher `lsn`, in that order, up to and including the checkpoint’s.
-4. **Assemble.** A source transaction is complete when bronze holds as many distinct (table, primary key, LSN) events for its transaction id as its END marker counts. Apply the longest unbroken sequence of complete transactions from the cursor and stop at the first incomplete one. Source transactions are therefore applied whole and in commit order, and a marker that arrives twice is skipped because its `lsn` is not above the cursor.
+3. **Read.** The run’s cursor is a single number: the `lsn` of the END marker of the last applied source transaction, taken from the latest `complete` run record. Take the END markers with a higher `lsn`, in that order, up to and including the checkpoint’s. An event belongs to the first END marker with its transaction id whose `lsn` is not below the event’s own. The id alone is not enough: Postgres uses its ids again after 2^32 transactions, and bronze then holds an older source transaction with the same id. For this, the run also reads the END markers at or below the cursor that have one of the ids it takes. What `resolve` shows and the queries in the incident report use the same rule (built in milestone 5a). Two END markers with one id above the cursor would need 2^32 transactions between two runs. The run then stops with an error, because the checks and the report take an id for one transaction.
+4. **Assemble.** A source transaction is complete when bronze holds as many distinct (table, primary key, LSN) events that belong to its END marker as that marker counts. Apply the longest unbroken sequence of complete transactions from the cursor and stop at the first incomplete one. Source transactions are therefore applied whole and in commit order, and a marker that arrives twice is skipped because its `lsn` is not above the cursor.
 5. **Deduplicate.** Drop repeated events by source table, primary key and LSN. For `accounts`, keep only the newest image per primary key, because an upsert rejects two rows with one key. Checks on individual changes read the full event list.
 6. **Validate rows.** In this order:
    - Set aside the source transactions cleared with `resolve`.
    - Run C4 on the rest. If it fails, the run is blocked here: silver has no way to hold such a change, so nothing is written. C4 comes before the row contracts, because an illegal change must not disappear into quarantine behind a malformed row of the same source transaction.
    - Parse each row image against its Pydantic contract and run C1 to C3, in commit order. If any row of a source transaction fails, the whole source transaction is quarantined and none of its events is applied.
    - Write the events of every quarantined and every resolved source transaction to `quarantine.rejected_events`, with the run id and a reason.
-7. **Write.** Create a branch `audit_<run_id>` on each silver table from the head of `main`. Append entries and lines; upsert accounts. The run never writes to a branch it did not just create: PyIceberg starts a parentless snapshot for a missing branch, and publishing that would replace the table.
+7. **Write.** Create a branch `audit_<run_id>` on each silver table from the head of `main`. Append entries and lines; upsert accounts. The run writes the columns that the silver table has, so a declared column is left out until `migrate` has added it. If the source has that column already, the run says that it left it out, names `ledgerlake migrate`, and goes on. The run never writes to a branch it did not just create: PyIceberg starts a parentless snapshot for a missing branch, and publishing that would replace the table.
 8. **Audit.** Run I7 against the run’s events, and every other invariant and source-consistency check against the branch snapshots, with DuckDB. Every check runs, also when an earlier one has failed.
 9. **Publish or block.** On a pass, publish as described below. On a fail, keep the branches for inspection, write an incident report, append a run record in state `blocked`, and exit non-zero.
 
@@ -351,7 +357,7 @@ A degraded account stays degraded. Clearing it means rebuilding silver from bron
 Source consistency compares a moving source with a lagging copy, so each run fixes one exact point to compare at. The run does this in one Postgres transaction, as `ledger_run`:
 
 1. `LOCK TABLE journal_entries, journal_lines, accounts IN SHARE MODE`, as the first statement. The order is the order in which every writer touches these tables.
-2. Compare `information_schema.columns` with the contract (C5), for all four captured tables. This is a SQL file like the other checks, but it runs in Postgres. A new nullable column passes. Anything else rolls the transaction back and blocks the run before any row is read. The locks keep the schema from changing until the checkpoint is written.
+2. Compare `information_schema.columns` with the contract (C5), for all four captured tables. This is a SQL file like the other checks, but it runs in Postgres. A new nullable column passes. A column that the contract declares as added later may be missing, and if it is there it must have the declared type and be nullable. Anything else rolls the transaction back and blocks the run before any row is read. The locks keep the schema from changing until the checkpoint is written.
 3. Read the line count, the debit and credit totals per currency and every account’s `balance_minor`.
 4. Insert them as one row in `source_checkpoints`, and commit.
 
@@ -367,6 +373,17 @@ A run that is blocked by a failed check writes an incident report, before its ru
 
 An Iceberg schema belongs to the table, not to a branch, so a new column is visible on `main` at once. Schema changes to silver are therefore additive and nullable, and are made by a separate `ledgerlake migrate` step, which changes the table’s schema without changing any published row. `init` and `migrate` are the only two writes to a silver table’s `main` outside publish, and neither changes a published row.
 
+`ledgerlake migrate`:
+
+- It adds the columns that the contract declares as added later and that silver does not have. The declaration is code: the source type, the silver type and the row contract of the column, reviewed like any other change. `migrate` never takes a type from the source. Milestone 5b declares one column, `journal_lines.memo`, as text.
+- `init` creates the silver tables without such columns; only `migrate` adds them. A new lake is therefore one `migrate` behind the contract, which lets scenario 7 be played on a clean clone.
+- It makes one commit per table, which changes the schema and adds no snapshot. Run again, it does nothing.
+- It holds the run’s advisory lock, and refuses while a run is active or a publish is unfinished.
+- It does not ask whether the source has the column. Migrating silver first and the source second is the order that loses nothing.
+- In the other order, a line published between the two has NULL in silver although the source has a value. No later run repairs that, because a published row is never changed. The run that leaves the column out says so; no check fails. Bronze has the value.
+
+A new nullable column that nobody has declared still passes C5 and stays out of silver.
+
 Silver supports time travel by snapshot: `SELECT ... FROM silver.journal_lines AT (VERSION => <snapshot id>)`, with an id from the run record. Rollback is not offered: rolling a table back would leave the cursor pointing past the removed rows, and it would be a write to `main` outside publish.
 
 ## Invariants and contracts
@@ -379,7 +396,7 @@ The gate runs fifteen checks in three groups: row contracts (C), ledger invarian
 | C2 | `amount_minor` is a positive integer; `side` is `DEBIT` or `CREDIT`; `currency` is EUR, USD or JPY | Quarantine the source transaction |
 | C3 | Every line references an entry and an account, and every reversal an entry, that exist in published silver or earlier in this run | Quarantine the source transaction |
 | C4 | No delete or truncate on a captured table; no update on a journal table; an account update has a `before` image and changes only its three counters | Block the run, severity critical |
-| C5 | The source schema matches the contract, or differs only by new nullable columns | Block the run |
+| C5 | The source schema matches the contract. A new nullable column passes, and so does a column declared as added later that is not there yet | Block the run |
 | I1 | Each entry’s debits equal its credits, and every line is on an account in the entry’s currency | Block the run |
 | I2 | Every entry has at least two lines | Block the run |
 | I3 | `business_key` is unique across silver | Block the run |
@@ -400,7 +417,25 @@ Notes on single checks:
 - **I8** exists because a balanced entry applied twice is still balanced: without it, a duplicate would pass I1, I2 and I6 (F5).
 - **S2** tests both that the lines arrived and that the account images arrived.
 
-A freshness check and a row-count check against recent runs are left to milestone 5. The run record stores the times they would need.
+### Watching the lake
+
+Freshness and row counts are not checks of the gate, so the gate keeps its fifteen. They are in `ledgerlake status`, which reads the run records and Postgres, takes no lock and writes nothing (milestone 5b).
+
+| Question | Measured as | Threshold | If it is exceeded |
+| --- | --- | --- | --- |
+| Is the published data fresh? | The time in Postgres now, less the commit time of the checkpoint of the latest `complete` run | 60 minutes; `--max-age MINUTES` changes it | `status` says so and exits with 1. The same if no run has completed |
+| Did the latest `complete` run bring an unusual number of lines? | The lines of a run are the `line_count` of its checkpoint less that of the `complete` run before it, and less zero for the first. They are compared with the median of the ten `complete` runs before it that brought more than zero; of an even number, the lower of the two in the middle. `status` says nothing with fewer than three of those, or if the run brought zero or fewer: a delete in the source lowers the count | More than ten times the median, or less than a tenth | `status` prints a warning. The exit code does not change |
+
+- Whatever the age, `status` names every run that was blocked since the latest `complete` one, with its reason. A blocked run does not change the exit code: that says one thing, the age.
+- A run that ended without a record, for example because its checkpoint did not arrive, cannot be named. If the data is old and no run is recorded since, `status` says that a run may have failed before it wrote a record.
+- If Postgres or the catalog cannot be reached, `status` says which, and exits with 2.
+
+Why neither may block a run:
+
+- **Freshness.** A run compares with a checkpoint that it has just written, so inside the gate the data is always fresh. What goes stale is a lake where no run completes, and there no gate runs. A gate that blocked on old data would also keep it old.
+- **Row count.** S1 compares the line count with the source exactly. What a count against earlier runs adds is a hint about the source: a day with ten times the traffic. That can be right, so it is for a person to judge. Runs start when a person starts them, so the number also follows the time between two runs, and at the size of the demo the warning is often there.
+
+Both times come from the clock of Postgres. The clock of a container and that of its host can differ, for example after a laptop has slept.
 
 ## Failure scenarios the demo must show
 
@@ -413,18 +448,19 @@ The demo is nine scripted failures, each with an automated test that asserts the
 | 3 | Unbalanced entry in the source | The unbalanced-entry fault | Run blocked: I1 and I6 fail, I7 and S2 pass; `main` unchanged; incident report written. After `resolve`, the next run publishes | MVP |
 | 4 | Malformed row | The missing-account fault | That source transaction quarantined on C3; the rest of the run published | MVP |
 | 5 | Query the past | Time-travel query on `silver.journal_lines` at the snapshot of an earlier run | Balances as they were at that run | MVP |
-| 6 | Out-of-order arrival | Lines topic paused while entries flow | Incomplete transactions wait; nothing partial is published | Later |
-| 7 | Additive schema change | Migration adds nullable `journal_lines.memo` | Pipeline keeps running; after `migrate` the column appears in silver | Later |
-| 8 | Breaking schema change | Migration changes the type of `amount_minor` | Run blocked on C5 | Later |
-| 9 | Illegal delete in the source | The delete fault | Run blocked on C4; delete not applied to silver | Later |
+| 6 | Out-of-order arrival | Entries flow while a writer without the lines topic takes the place of the bronze writer. When the other four topics are in bronze, a run starts with `--checkpoint-timeout 15`. Then the usual writer starts again | The run exits non-zero after its timeout, names the first incomplete source transaction and leaves no run record; `main` unchanged. Once the lines have arrived, the next run publishes everything, and no (topic, partition, offset) is in bronze twice or missing | 5a |
+| 7 | Additive schema change | The new-column fault, before and after `migrate` | The run before `migrate` publishes, without the column. After `migrate`, the next run publishes the memos it brings; lines published before have NULL | 5b |
+| 8 | Breaking schema change | The changed-type fault | Run blocked on C5 before it reads bronze; `main` unchanged; the report says that `resolve` cannot clear it. Once the type is put back, the next run publishes; the entry that the fault wrote is in quarantine on C2, and S1 passes | 5a |
+| 9 | Illegal delete in the source | The delete fault | Run blocked on C4; `main` unchanged. After `resolve`, the next run publishes; silver still has the line, and the account of the line is degraded | 5a |
 
-`uv run ledgerlake dev demo` starts the stack, seeds traffic, then plays scenarios 1 to 5 in order, with `resolve` between 3 and 4, and prints what happened after each. It must finish in a few minutes on a laptop.
+`uv run ledgerlake dev demo` starts the stack, seeds traffic, then plays the scenarios in order and prints what happened after each. It plays 1 to 5 in the MVP and all nine from milestone 5b. It must finish in a few minutes on a laptop: 1 to 5 take about two minutes, and 6 to 9 are expected to add about two more. The times are measured for the check-in of 5b; if all nine take more than five minutes, the owner decides what to leave out.
 
-- Its steps are the commands of this spec, printed as a person would type them, with their real output. The steps that have no command are named in words: waiting until everything has arrived in bronze, stopping the writer at its crash point, and starting it again.
-- After each scenario it compares the state of Postgres and the lake with the expected result above. At the first difference it stops and exits non-zero, so it cannot tell a success that did not happen.
+- Its steps are the commands of this spec, printed as a person would type them, with their real output. The steps that have no command are named in words: waiting until everything has arrived in bronze, stopping the writer at its crash point or keeping it from one topic, and starting it again.
+- After each scenario it compares the state of Postgres and the lake with the expected result above. At the first difference it stops and exits non-zero, so it cannot tell a success that did not happen. It counts the quarantined set in both directions: a quarantined insert is in Postgres and not in silver, a quarantined delete is in silver and not in Postgres.
+- The writer of scenario 6 is the ordinary `BronzeWriter`, given four topics in place of five by the code of the demo and of the test. It runs beside the run, because the checkpoint has to arrive too. It may start only after a full writer has committed: each commit carries the stored offset of the lines topic on, but a first commit without that topic would store none, and the full writer would then refuse to start.
 - It leaves the stack running, so that its results can be looked at. `dev down` removes it.
 - What it checks in scenario 5 are the balances that the two commands have printed.
-- It can be played again on the same stack, but not for ever: scenario 1 sends everything in Kafka again, twice, so the topics grow four-fold each time. If a source transaction is already blocked when it starts, its first run is blocked too, and it says so and stops.
+- It can be played again on the same stack, but not for ever: scenario 1 sends everything in Kafka again, twice, so the topics grow four-fold each time. What `migrate` does in scenario 7 can be seen only once on a stack. When it is played again, the demo says that silver has the column already, and checks the rest. If a source transaction is already blocked when it starts, its first run is blocked too, and it says so and stops.
 
 ## Repo layout and conventions
 
@@ -490,7 +526,7 @@ GitHub Actions runs three jobs on every push to any branch and on every pull req
 
 ## Milestones and acceptance criteria
 
-The MVP is milestones 0 to 4, built in order, with milestone 3 in two parts. Each ends with its own check-in. Work inside a milestone can run in parallel where the table below allows it; the next milestone starts only when the verifier signs off.
+The MVP is milestones 0 to 4, built in order, with milestone 3 in two parts. Each ends with its own check-in. Work inside a milestone can run in parallel where the table below allows it; the next milestone starts only when the verifier signs off. Milestone 5 comes after the MVP, in two parts, 5a and then 5b, under the same rules.
 
 - **Milestone 0, spike.** Done on 2026-12-27; see `docs/checkins/M0.md`. Its criteria were:
   - a row inserted in Postgres is readable from an Iceberg table in DuckDB;
@@ -538,7 +574,28 @@ The MVP is milestones 0 to 4, built in order, with milestone 3 in two parts. Eac
   - scenario 5 passes;
   - the README has the diagram, a demo GIF, a quickstart that works in PowerShell and the known limits listed below;
   - every component has its ADRs and study note.
-- **Milestone 5, hardening, after the MVP.** Scenarios 6 to 9, `ledgerlake migrate`, the delete fault, a freshness check, a row-count check against recent runs, and snapshot expiry with compaction.
+- **Milestone 5a, the other failures of the source and of capture, after the MVP.** Done when:
+  - on a bronze that a test has written for itself, with two source transactions of the same id, one at or below the cursor and one above it, a run applies the second one whole and nothing of the first, and `resolve` and the queries of the incident report show the changes of the second one only;
+  - with both of them above the cursor, the run stops with an error that names the id, and writes nothing to the lake;
+  - `dev fault` has `delete-line`, `change-type` and `restore-type`;
+  - scenario 6 passes;
+  - scenario 8 passes;
+  - scenario 9 passes, also when an earlier run had published the line that is deleted;
+  - what is new has its ADR, and the study notes that it touches are up to date.
+- **Milestone 5b, schema evolution and watching the lake.** Done when:
+  - `migrate` adds the declared column, and `main` of each silver table still is the same snapshot with the same rows;
+  - `migrate` run a second time commits nothing, and it refuses while a run is active or a publish is unfinished;
+  - a source without the declared column passes C5, and one where it has another type or is NOT NULL fails;
+  - `init` creates silver without the declared column, and a run that leaves the column out although the source has it says so;
+  - scenario 7 passes;
+  - `status` exits with 1 when the checkpoint of the latest `complete` run is older than the limit or no run has completed, and with 0 otherwise, whether or not blocked runs follow it; in both cases it names those;
+  - `status` exits with 2 when Postgres or the catalog cannot be reached;
+  - `status` writes nothing and waits for no lock: it answers while a run is active, and no lake table has a new snapshot and Postgres no new row afterwards;
+  - `status` warns about a run with an unusual number of lines, and not about one within the limits, one that brought zero lines or fewer, or one with too few runs before it;
+  - `uv run ledgerlake dev demo` plays all nine scenarios, and can be played a second time on the same stack;
+  - the README describes the nine scenarios and states the two known limits that are new;
+  - `docs/demo/demo.txt` is recorded again with all nine scenarios, and the GIF is drawn from it;
+  - what is new has its ADR, and the study notes that it touches are up to date.
 
 What may run in parallel inside a milestone:
 
@@ -550,6 +607,8 @@ What may run in parallel inside a milestone:
 | 3a, checkpoint | Checkpoint with S1 and S2; run records with recovery | The run-record schema first; the crash and lock tests last |
 | 3b, gate | Contracts C1 to C4; invariants I2 to I7; incident report | Quarantine before `resolve`; the scenarios last |
 | 4, demo | README and study notes; demo command | GIF last |
+| 5a, failures | Scenario 6; the changed type with scenario 8; the delete fault with scenario 9 | The transaction-id rule first, because it changes what every run reads |
+| 5b, evolution | `migrate` with scenario 7; `status` | The declared column in the contract before `migrate`; the demo, the README and the GIF last |
 
 Known limits the README states:
 
@@ -558,6 +617,8 @@ Known limits the README states:
 - A degraded account stays degraded. A quarantined real transaction usually touches a platform account such as `BANK_CASH`, and S2 then no longer checks that account.
 - Rollback of a silver table is not offered, only time travel.
 - A publish rejected after the first table needs a person. It cannot happen while the run’s lock holds.
+- From milestone 5b: a line published after the source got a new column and before `migrate` has NULL in that column of silver for good.
+- From milestone 5b: nothing expires snapshots or compacts small files, so the lake grows with every commit until `dev down`.
 
 ## Spike results
 
@@ -590,6 +651,11 @@ These are left out on purpose, and the README lists them as possible extensions:
 - A ledger service: an API, request idempotency, a transactional outbox and authentication. `payment-ledger-recon` covers that side.
 - A compose profile that captures from the database of `payment-ledger-recon`, so that the two repositories form one system. It needs an initial snapshot of existing data.
 - Rebuilding silver from bronze, which is what would clear a degraded account.
+- Snapshot expiry and compaction. They were planned for milestone 5 and are left out, because each part costs a promise and gains nothing at this size:
+  - Compacting bronze rewrites the only raw copy in the lake, and it leaves a latest snapshot without offsets, which stops the bronze writer for good.
+  - Compacting silver would have to go through a branch, the audit and a publish like any run. One run adds one small file per table.
+  - Expiring silver’s snapshots breaks time travel to earlier runs, the snapshot ids in the run records and the queries in the incident reports.
+  - PyIceberg 0.12.0, which makes every write here, has no compaction, and its expiry removes snapshots from the metadata without deleting a file, so it frees no space. The documentation of Lakekeeper describes jobs in the catalog that do both. They would be a second writer to the tables, outside every rule of this spec.
 - Publishing three tables in one catalog commit. Lakekeeper has an endpoint for it, but PyIceberg has no client for it.
 - An orchestrator such as Dagster or Airflow. The CLI is enough.
 - dbt models and a gold layer. The README shows example queries instead.

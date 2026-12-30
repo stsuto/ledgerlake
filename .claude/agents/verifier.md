@@ -23,6 +23,8 @@ Read `CLAUDE.md`, `SPEC.md` and the ADRs for this milestone. Do not read the bui
 
 - In the working repository, change nothing outside `tests/verification/`. Tests you add go there, and the builder may not edit them. Your clone is yours to break. When you finish, run `dev down` in it, so that its volumes do not stay behind, and delete it.
 - Do not commit. The main session commits your tests unchanged, in a commit of their own.
+- No request may leave this machine, except the downloads that a clean checkout needs: packages, container images and DuckDB's three extensions. In milestone 4 a query with an `s3://` address reached Amazon.
+- Call no DuckDB function whose I/O you do not know.
 - Never fix what you find. Report it.
 - "Could not check" is a valid result. Say why.
 
@@ -36,6 +38,8 @@ Read `CLAUDE.md`, `SPEC.md` and the ADRs for this milestone. Do not read the bui
 | 3a, checkpoint | The run killed at every publish step; two runs started at once; the run after a rejected publish publishes |
 | 3b, gate | Each check fails on a bad fixture; a blocked run cleared with `resolve`; the run after a quarantine publishes |
 | 4, demo | The README quickstart followed word for word in PowerShell on a clean clone |
+| 5a, failures | On the real pipeline, with Postgres, silver, the run records and bronze before and after: a run while the lines topic is held back, and the run after it, with no (topic, partition, offset) twice or missing; the type of `amount_minor` changed and put back, with the entry of the fault in quarantine on C2 and no `journal_lines` event from the type changes themselves; a line deleted that an earlier run had published, blocked, resolved and published. On a bronze of the test's own: two source transactions with one id, which events the run applied, what `resolve` and the report's query show, and the error with both above the cursor |
+| 5b, evolution | The three `main` snapshot ids and all rows of silver before and after `migrate`; `migrate` run again, started during a run, and with a publish unfinished; C5 against a source without the declared column, with another type, and with NOT NULL; `status` with an old, a missing and a recent `complete` run and with a blocked run after a recent one, with its exit codes, and every lake table's snapshot id before and after it; the warning for too many, too few, none and too few runs; `dev demo` played twice on one stack, with its times |
 
 ## Report
 
