@@ -54,7 +54,7 @@ Date: 2026-12-29. Status: accepted for milestone 4; the owner reviews it with th
 
 - The demo leaves the stack running and its data in it. `dev down` removes both.
 - It can be played again on the same stack, and each time puts two more source transactions into quarantine. On a stack with a blocked source transaction it stops at its first run and says what to do.
-- A query can no longer write a file with `COPY`, and cannot use a table function that is not on the list, such as `read_csv`. Redirecting the output writes a file; a harmless function can be added to the list.
+- A query can no longer write a file with `COPY`, and cannot use a table function that is not on the list, such as `read_csv`. (A file name after `FROM` still reads a local file.) Redirecting the output writes a file; a harmless function can be added to the list.
 - This protects the command and not the catalog, which has no authentication: any other program on this machine can write to it.
 - Each time the demo is played, the topics and bronze grow four-fold, because scenario 1 sends everything again, twice. After about five times it takes too long to be useful; `dev down` starts afresh.
 - Harder: what the demo expects is written a second time, beside the tests. The tests look closer; they compare rows and not only keys.

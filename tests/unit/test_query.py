@@ -9,7 +9,7 @@ from lake.audit.incident import transaction_query
 from lake.audit.reproduce import check_query
 from lake.demo import BALANCES
 from lake.duckdb_extensions import connect_duckdb
-from lake.query import require_only_reading
+from lake.query import query, require_only_reading
 from lake.tables import LakeNames
 from tests.unit.test_reproduce import DUCKDB_CHECKS, inputs
 
@@ -55,3 +55,10 @@ def test_a_query_that_reads_is_let_through(sql: str) -> None:
 def test_anything_else_is_refused(sql: str) -> None:
     with connect_duckdb() as conn, pytest.raises(SystemExit, match="query is read-only"):
         require_only_reading(conn, sql)
+
+
+def test_what_is_let_through_is_also_run() -> None:
+    """The guard asks DuckDB about the text on the same connection. It must leave it free."""
+    with connect_duckdb() as conn:
+        for number in (41, 42):
+            assert str(number) in query(conn, f"SELECT {number} AS answer")

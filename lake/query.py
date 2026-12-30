@@ -65,7 +65,8 @@ def require_only_reading(conn: duckdb.DuckDBPyConnection, sql: str) -> None:
         raise SystemExit("query is read-only: it runs one SELECT, and nothing else")
     # A SELECT can call a table function, and some of them commit: `iceberg_rewrite_data_files` moves
     # `main` in spite of READ_ONLY. On bronze, that would stop the writer for good.
-    [tree] = conn.execute("SELECT json_serialize_sql($1::VARCHAR)", [sql]).fetchone() or ("{}",)
+    # fetchall, to the end: DuckDB refuses the next query while a result of `execute` is open.
+    [(tree,)] = conn.execute("SELECT json_serialize_sql($1::VARCHAR)", [sql]).fetchall()
     parsed = json.loads(tree)
     if parsed.get("error", True):
         raise SystemExit("query is read-only: DuckDB cannot say what is in this SELECT")
