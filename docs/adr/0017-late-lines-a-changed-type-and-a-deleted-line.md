@@ -48,8 +48,8 @@ What was run first, on a stack of its own (Debezium Server 3.8.0.Final, Postgres
 
 - After a quarantined delete, silver has a line that the source lacks, for good. Its account is degraded. The other account of the entry is not.
 - While the type is changed, whatever is written goes to quarantine later, traffic of `dev seed` included. The platform accounts would then be degraded.
-- An amount with a fraction, such as `100.50`, is not covered: Postgres rounds it when the type is put back, and nothing shows that S1 would round the text in the same way. The fault writes whole amounts.
-- A stack that was started before this change keeps the old setting until Debezium's container is made again, for example with `dev down` and `dev up`.
+- The fault writes whole amounts, as the spec says. Postgres rounds an amount with a fraction when the type is put back, and S1 has to round the text in the same way. The verifier tried `100.50`: both make it 101, and the run passes S1 (`tests/verification/test_m5a_the_type_changed_and_an_amount_with_a_fraction.py`). Other fractions were not tried.
+- A stack that was started before this change keeps the old setting until Debezium's container is made again, for example with `dev down` and `dev up`. On such a stack, `change-type` and `restore-type` end with S1 blocking every run for good.
 - Scenario 6 waits 15 seconds for a run to give up. No faster machine shortens that.
 - Harder: the faults leave their traces on a stack for good, so the helpers of the scenario tests have to know which entry of a fault is published and which is not.
 

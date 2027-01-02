@@ -107,7 +107,8 @@ def everything_in_the_lake(catalog: Catalog, names: LakeNames) -> dict[str, Any]
     """Every table with its snapshots and branches. Bronze is left out: the test delivers to it."""
     tables = (*names.silver, names.audit_runs, names.resolutions, names.rejected_events)
     found = {name: catalog.load_table(name).metadata for name in tables}
-    return {name: ([s.snapshot_id for s in m.snapshots], m.refs) for name, m in found.items()}
+    # Sorted: the catalog does not list the snapshots in a fixed order.
+    return {name: (sorted(s.snapshot_id for s in m.snapshots), m.refs) for name, m in found.items()}
 
 
 def publish_the_first_part(recorded: RecordedSource, rows: Rows) -> Reused:
