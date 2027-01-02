@@ -48,6 +48,8 @@ Everything is in [writer.py](../../lake/bronze/writer.py), apart from the shape 
 
 Scenario 2 shows the crash on the real pipeline, from Postgres to silver: `test_a_writer_killed_after_its_commit_leaves_no_duplicate`. The process ends itself at a named **crash point** right after the commit ([crashpoints.py](../../lake/crashpoints.py)), so the test needs no timing.
 
+Scenario 6 uses the same writer in another way: `test_a_run_waits_for_lines_that_are_late_and_publishes_nothing_without_them` ([ADR-0017](../adr/0017-late-lines-a-changed-type-and-a-deleted-line.md)). It takes the place of the container and gets four topics in place of five, so the journal lines stay in Kafka. Each commit carries on the stored offset of the topic that it does not read, and so the usual writer finds its place again afterwards. That works only if a full writer has committed before. A first commit without the lines topic would store no offset for it, and the full writer would refuse to start.
+
 ## Questions an interviewer may ask
 
 1. **How do you get exactly once without a distributed transaction?** By having one commit and not two. The position is a property of the data's own snapshot. After any crash, the table itself says what it has.

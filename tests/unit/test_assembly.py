@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from lake.applier.assembly import SourceTransaction, assemble
+from lake.applier.assembly import ReusedTransactionId, SourceTransaction, assemble
 
 Row = dict[str, Any]
 
@@ -184,3 +184,49 @@ def test_more_events_than_the_marker_counts_is_an_error() -> None:
     rows = [change(10, 90, 1), change(10, 91, 2), end(10, 100, 1)]
     with pytest.raises(ValueError, match=r"source transaction 10 has 2 distinct events .* counts 1"):
         assemble(rows, cursor=0)
+
+
+# Postgres uses its transaction ids again after 2^32 transactions. Below, 10 is used twice: the older
+# transaction writes at 90 and 91 and ends at 100, the newer one writes at 210 and ends at 220.
+OLDER = [change(10, 90, 1), change(10, 91, 2), end(10, 100, 2)]
+NEWER = [change(10, 210, 3), end(10, 220, 1)]
+
+
+def test_an_older_transaction_with_the_same_id_lends_it_no_event() -> None:
+    sent_again = change(10, 90, 1, offset=7)
+    [transaction] = assemble([sent_again, *NEWER, *OLDER], cursor=100)
+    assert (transaction.source_tx_id, transaction.end_lsn) == (10, 220)
+    assert [event.lsn for event in transaction.events] == [210]
+
+
+def test_an_event_of_an_older_transaction_does_not_stand_in_for_a_missing_one() -> None:
+    # By the id alone, two events would be found for a marker that counts two.
+    older = [change(10, 90, 1), end(10, 100, 1)]
+    newer = [change(10, 210, 3), end(10, 220, 2)]
+    assert assemble([*older, *newer], cursor=100) == []
+    [transaction] = assemble([*older, *newer, change(10, 211, 4)], cursor=100)
+    assert [event.lsn for event in transaction.events] == [210, 211]
+
+
+def test_a_later_transaction_with_the_same_id_lends_it_no_event_either() -> None:
+    """A run reads the markers up to its checkpoint, and the events of a later transaction as well."""
+    newer_without_its_marker = NEWER[:1]
+    [transaction] = assemble([*OLDER, *newer_without_its_marker], cursor=0)
+    assert [event.lsn for event in transaction.events] == [90, 91]
+
+
+def test_an_event_below_the_cursor_is_kept_when_the_id_was_used_before() -> None:
+    # It lies below the cursor and past the older transaction's end: the newer one wrote it early.
+    rows = [*OLDER, change(10, 130, 3), change(11, 140, 4), end(11, 150, 1), change(10, 210, 5)]
+    [transaction] = assemble([*rows, end(10, 220, 2)], cursor=150)
+    assert [event.lsn for event in transaction.events] == [130, 210]
+
+
+@pytest.mark.parametrize("rows", [[*OLDER, *NEWER], [*NEWER, *OLDER], [OLDER[-1], NEWER[-1]]])
+def test_two_transactions_with_one_id_above_the_cursor_are_an_error(rows: list[Row]) -> None:
+    with pytest.raises(ReusedTransactionId, match=r"have the id 10; they end at LSN 100 and 220"):
+        assemble(rows, cursor=99)
+
+
+def test_a_marker_sent_twice_is_not_a_reused_id() -> None:
+    assert ids(assemble([*NEWER, end(10, 220, 1, offset=9)], cursor=100)) == [10]

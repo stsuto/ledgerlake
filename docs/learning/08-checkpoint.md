@@ -54,7 +54,7 @@ The last row is the reason for the whole component. If a complete transaction is
 2. **The seeder locks account rows first, and the checkpoint locks accounts last. Why is that no deadlock?** `SELECT ... FOR UPDATE` takes only a weak lock on the table, which does not conflict with `SHARE`. The table lock that conflicts comes with the first write, and all writers write in the order entries, lines, accounts. The checkpoint uses the same order.
 3. **What does a run do when nothing has changed?** It still has its own checkpoint to apply. The three tables keep their snapshots, but the comparison runs. So an idle run tests the whole pipeline.
 4. **What if a run dies after its checkpoint?** The row stays in Postgres. To the next run it is one more complete transaction, and the applier writes no silver row for it.
-5. **Why does the code cut the transaction id to 32 bits?** Postgres counts with 64 bits inside, and change capture sends the lower 32. After 2^32 transactions a run would otherwise never find its own checkpoint.
+5. **Why does the code cut the transaction id to 32 bits?** Postgres counts with 64 bits inside, and change capture sends the lower 32. After 2^32 transactions a run would otherwise never find its own checkpoint. What happens when an id comes a second time is in [07](07-assembly.md).
 6. **S1 fails and no other check does. What do you do?** Look at the pipeline and not at the data: Debezium, the slot, the bronze writer. The incident report says the same, and `resolve` does not apply.
 
 ## Look for yourself

@@ -89,10 +89,10 @@ class RecordedSource:
         """The real checkpoint, and then its two messages in bronze. Tests put this in the place of
         `take_checkpoint` in lake/applier/run.py."""
         checkpoint = self.take_checkpoint_without_capture(conn)
-        self._deliver(conn, checkpoint)
+        self.deliver(conn, checkpoint)
         return checkpoint
 
-    def _deliver(self, conn: psycopg.Connection, checkpoint: Checkpoint) -> None:
+    def deliver(self, conn: psycopg.Connection, checkpoint: Checkpoint) -> None:
         fields = ("op", "lsn")
         bronze = self.catalog.load_table(self.names.bronze_events)
         rows = bronze.scan(selected_fields=fields).to_arrow().to_pylist()

@@ -14,7 +14,7 @@ from pyiceberg.exceptions import CommitFailedException
 
 from lake import cli, stack
 from lake.applier import run as cli_run
-from lake.applier.assembly import SourceTransaction
+from lake.applier.assembly import ReusedTransactionId, SourceTransaction
 from lake.applier.checkpoint import CheckpointNotCaptured, LedgerBusy
 from lake.applier.lock import AnotherRunIsActive
 from lake.applier.publish import PublishRejected
@@ -99,6 +99,7 @@ def test_a_checkpoint_that_does_not_arrive_is_a_message_and_not_a_traceback(
         (AnotherRunIsActive("another run is active"), "run refused: another run is active"),
         (PublishRejected("rejected", ["silver.accounts"]), "At their target: silver.accounts"),
         (LedgerBusy("a session is open"), "run failed: a session is open"),
+        (ReusedTransactionId(7, [5, 9]), "have the id 7; they end at LSN 5 and 9"),
         (
             psycopg.OperationalError("connection dropped"),
             "run failed: the source database: connection dropped",
@@ -157,12 +158,14 @@ def resolve_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, str, bool]
     def resolve(*args: Any, write: bool) -> Resolution:
         source_tx, reason = args[3:]
         asked.append((source_tx, reason, write))
-        return Resolution(source_tx, {"journal_lines c": 2}, ["fault:unbalanced:1"])
+        return Resolution(source_tx, 99, {"journal_lines c": 2}, ["fault:unbalanced:1"])
 
     monkeypatch.setattr(cli, "load_stack_settings", lambda: SimpleNamespace(lake=None, source=None))
     monkeypatch.setattr(cli, "connect_catalog", lambda _: None)
     monkeypatch.setattr(cli, "resolve", resolve)
-    monkeypatch.setattr(cli, "show_transaction", lambda _settings, source_tx: print(f"rows of {source_tx}"))
+    monkeypatch.setattr(
+        cli, "show_transaction", lambda _, tx, end_lsn: print(f"rows of {tx} up to {end_lsn}")
+    )
     return asked
 
 
@@ -186,7 +189,7 @@ def test_resolve_without_yes_shows_the_transaction_and_the_command_that_writes(
     assert "is resolved" not in output
     assert "Nothing was written" in output
     assert "entry with business key 'fault:unbalanced:1'" in output
-    assert "rows of 812" in output
+    assert "rows of 812 up to 99" in output
     assert 'uv run ledgerlake resolve --source-tx 812 --reason "sent by mistake" --yes\n' in output
 
 
@@ -202,7 +205,13 @@ def test_a_reason_that_a_shell_would_change_is_not_put_into_a_command(
 
 
 @pytest.mark.parametrize(
-    "error", [ResolveRefused("not waiting"), AnotherRunIsActive("a run"), psycopg.OperationalError("gone")]
+    "error",
+    [
+        ResolveRefused("not waiting"),
+        AnotherRunIsActive("a run"),
+        ReusedTransactionId(1, [5, 9]),
+        psycopg.OperationalError("gone"),
+    ],
 )
 def test_a_refused_resolve_is_a_message_and_exits_non_zero(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], error: Exception
@@ -224,7 +233,18 @@ def test_resolve_needs_an_id_and_a_reason(args: list[str]) -> None:
         cli.main(["resolve", *args])
 
 
-@pytest.mark.parametrize("kind", ["unbalanced", "missing-account", "missing-counters", "redelivery"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "unbalanced",
+        "missing-account",
+        "missing-counters",
+        "delete-line",
+        "change-type",
+        "restore-type",
+        "redelivery",
+    ],
+)
 def test_every_fault_has_a_command(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     done: list[str] = []
     monkeypatch.setattr(cli, "load_stack_settings", lambda: None)

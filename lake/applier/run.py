@@ -88,10 +88,11 @@ def run(
 ) -> RunResult:
     """One run against `source`, or against the source database of the stack if none is given.
 
-    Four things end a run without a result, and without a record of its own: `AnotherRunIsActive`,
+    Five things end a run without a result, and without a record of its own: `AnotherRunIsActive`,
     `LedgerBusy` when a writer keeps the checkpoint from its locks, `CheckpointNotCaptured` when
-    change capture does not deliver the checkpoint in time, and `PublishRejected` when a publish
-    has moved some tables and cannot move the others. A lost connection to the source and a commit
+    change capture does not deliver the checkpoint in time, `ReusedTransactionId` when two source
+    transactions that it would apply have one id, and `PublishRejected` when a publish has moved some
+    tables and cannot move the others. A lost connection to the source and a commit
     that conflicts with another process's pass through as the errors of their libraries.
     """
     # One connection holds the lock from the first step to the last. Without it, two runs could

@@ -30,6 +30,7 @@ Without `--yes` the command only shows what the transaction holds: its events, b
 It refuses, with or without `--yes`:
 
 - an id that is not waiting to be applied;
+- an id that two waiting transactions have ([07](07-assembly.md));
 - while a run is active, because it takes the same lock;
 - while a publish is unfinished, because the transaction may be part of it.
 
@@ -57,11 +58,14 @@ It refuses, with or without `--yes`:
 | --- | --- | --- |
 | Counting only complete runs | S1 takes the same lines off twice | `test_a_blocked_run_does_not_count_what_it_quarantined` |
 | The LSN next to the id | A later transaction with the same id is quarantined | `test_a_later_transaction_with_the_same_id_is_not_resolved` |
+| Looking for the END marker, and not only for the id | It shows the changes of an older transaction with the same id too | `test_resolve_and_the_report_show_the_newer_transaction_only` |
 | The lock | A run publishes what a person is clearing | `test_resolve_refuses_while_the_cursor_can_move` |
 | `--yes` | A mistyped id quarantines a sound transaction | `test_looking_at_a_transaction_writes_nothing_and_refuses_what_resolve_refuses` |
 | Looking for an unknown id | A resolution waits for some future transaction | `test_resolve_refuses_an_id_that_is_not_waiting` |
 
 The whole story, from the fault to the run that publishes again, is scenario 3: `test_an_unbalanced_entry_blocks_until_it_is_resolved`.
+
+**Quarantine works in both directions.** In scenario 9 a journal line is deleted in the source: `test_a_deleted_line_blocks_until_the_delete_is_resolved`. What goes to quarantine is the delete. Silver keeps the line, so from then on it has one line *more* than Postgres, and S1 expects exactly that. The entry itself is sound and stays published. Only the account of the deleted line is degraded.
 
 ## Questions an interviewer may ask
 

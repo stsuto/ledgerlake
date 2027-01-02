@@ -78,6 +78,10 @@ def fault(settings: StackSettings, kind: str) -> None:
         sent = redeliver(settings.lake.kafka_bootstrap, TOPICS)
         print(f"dev fault: {sum(sent.values())} messages sent to Kafka a second time")
         return
+    if kind == faults.RESTORE_TYPE:
+        faults.set_amount_type(settings.source, faults.AMOUNT_TYPE)
+        print(f"dev fault: journal_lines.amount_minor is {faults.AMOUNT_TYPE} again")
+        return
     entry_id = faults.inject(settings.source, kind)
     print(f"dev fault: {kind}, journal entry {entry_id}")
 

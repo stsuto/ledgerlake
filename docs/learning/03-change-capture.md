@@ -26,6 +26,7 @@ Debezium's settings are in [application.properties](../../infra/debezium/applica
 | `slot.name=ledgerlake` | Debezium must use our slot and not make its own |
 | `publication.autocreate.mode=disabled` | A wrong name stops Debezium, instead of publishing all tables |
 | `skipped.operations=none` | By default a truncate would be dropped, and nobody would know |
+| `decimal.handling.mode=string` | No column is a decimal, until somebody changes the type of an amount. It then arrives as text such as `100.00`, which S1 can read. By default it is encoded bytes |
 | `provide.transaction.metadata=true` | Sends the BEGIN and END markers |
 
 **Transaction markers.** For each source transaction, Debezium sends a BEGIN and an END to the topic `ledger.transaction`. The END marker has `event_count`, the number of change events in the transaction. Its id is the Postgres transaction id, a colon and an LSN. On an END marker that LSN lies just past the commit record, so it rises in commit order. Assembly is built on these two facts ([07](07-assembly.md)).
@@ -47,6 +48,7 @@ Debezium's settings are in [application.properties](../../infra/debezium/applica
 | --- | --- | --- |
 | The check before Debezium starts | A typing error in the slot name loses all earlier rows | `test_dev_up_does_not_start_debezium_without_its_slot` |
 | The refusal to replace a lost slot | The gap is hidden | `test_a_lost_slot_is_not_created_again_once_there_are_rows` |
+| `decimal.handling.mode=string` | After somebody has changed the type of an amount and put it back, S1 blocks every run | `test_a_changed_type_blocks_until_it_is_put_back` |
 | At-least-once delivery | A killed Debezium leaves a hole | `test_debezium_killed_in_the_middle_of_a_source_transaction_costs_silver_nothing` |
 
 One case is not prevented here. If somebody moves the slot forward by hand while Debezium is stopped, Debezium logs a warning and streams on. The next run finds the loss, because S1 and S2 compare silver with Postgres. [ADR-0005](../adr/0005-the-stack-and-dev-up.md) has the experiment, and `test_a_source_transaction_that_never_reached_bronze_blocks_the_run` covers the effect.

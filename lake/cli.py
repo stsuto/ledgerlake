@@ -20,6 +20,7 @@ from pyiceberg.exceptions import CommitFailedException
 
 from lake import demo, stack
 from lake import setup as lake_setup
+from lake.applier.assembly import ReusedTransactionId
 from lake.applier.checkpoint import TIMEOUT_SECONDS, CheckpointNotCaptured, LedgerBusy
 from lake.applier.contracts import shown
 from lake.applier.lock import AnotherRunIsActive
@@ -32,7 +33,7 @@ from lake.query import connect_lake, print_query, query, use_utf8
 from lake.settings import REPO_ROOT as REPO_ROOT
 from lake.settings import StackSettings, load_lake_settings, load_stack_settings
 from lake.tables import LakeNames
-from source.seeder.faults import FAULTS
+from source.seeder.faults import FAULTS, RESTORE_TYPE
 from source.seeder.traffic import DEFAULT_CONNECTIONS
 
 # The two test layers that need the compose stack (SPEC.md, "Testing and CI").
@@ -63,7 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
     seed.add_argument("--merchants", type=int, default=5)
 
     fault = dev_commands.add_parser("fault", help="write broken data to the source, or repeat messages")
-    fault.add_argument("kind", choices=(*FAULTS, stack.REDELIVERY))
+    fault.add_argument("kind", choices=(*FAULTS, RESTORE_TYPE, stack.REDELIVERY))
 
     commands.add_parser("init", help="create the lake tables, verify the DuckDB extensions")
     run_command = commands.add_parser("run", help="one applier and audit run")
@@ -132,7 +133,7 @@ def run_once(*, checkpoint_timeout: int) -> int:
     except AnotherRunIsActive as error:
         print(f"run refused: {error}")
         return 1
-    except (CheckpointNotCaptured, LedgerBusy) as error:
+    except (CheckpointNotCaptured, LedgerBusy, ReusedTransactionId) as error:
         print(f"run failed: {error}")
         return 1
     except psycopg.OperationalError as error:
@@ -171,7 +172,7 @@ def resolve_once(*, source_tx: int, reason: str, yes: bool) -> int:
     catalog = connect_catalog(settings.lake)
     try:
         resolution = resolve(catalog, LakeNames(), settings.source, source_tx, reason, write=yes)
-    except (ResolveRefused, AnotherRunIsActive) as error:
+    except (ResolveRefused, AnotherRunIsActive, ReusedTransactionId) as error:
         print(f"resolve refused: {error}")
         return 1
     except psycopg.OperationalError as error:
@@ -186,7 +187,7 @@ def resolve_once(*, source_tx: int, reason: str, yes: bool) -> int:
     for key in resolution.business_keys:
         print(f"  entry with business key {shown(key)}")
     if not yes:
-        show_transaction(settings, source_tx)
+        show_transaction(settings, source_tx, resolution.end_lsn)
         print("Nothing was written. A resolution cannot be taken back: the next run would put all of this")
         print("into quarantine for good. If that is right:")
         if PLAIN_REASON.fullmatch(reason):
@@ -196,10 +197,10 @@ def resolve_once(*, source_tx: int, reason: str, yes: bool) -> int:
     return 0
 
 
-def show_transaction(settings: StackSettings, source_tx: int) -> None:
+def show_transaction(settings: StackSettings, source_tx: int, end_lsn: int) -> None:
     """Its amounts and balances, as a table: the numbers by which a person decides."""
     with connect_lake(settings.lake) as conn:
-        print(query(conn, transaction_query(LakeNames(), source_tx)))
+        print(query(conn, transaction_query(LakeNames(), source_tx, end_lsn)))
 
 
 def play_demo() -> int:

@@ -29,6 +29,7 @@ class ResolveRefused(Exception):
 @dataclass(frozen=True)
 class Resolution:
     source_tx_id: int
+    end_lsn: int  # of its END marker: an older transaction can have had the same id
     # What the transaction holds, for example {"journal_lines c": 2}. A person who mistyped the id
     # sees it here.
     changes: dict[str, int]
@@ -45,7 +46,8 @@ def resolve(
     write: bool = True,
 ) -> Resolution:
     """Refuses while a run is active (`AnotherRunIsActive`): it could publish the transaction, and
-    move the cursor past it, between the look and the write below.
+    move the cursor past it, between the look and the write below. Also while two transactions with
+    this id are waiting (`ReusedTransactionId`).
 
     With `write=False` it refuses in the same cases and writes nothing."""
     if not reason.strip():
@@ -70,11 +72,10 @@ def resolve(
                 "resolved_at": datetime.now(UTC),
             }
             catalog.load_table(names.resolutions).append(arrow_table(RESOLUTIONS, [row]))
-    events = events_of(catalog, names, source_tx_id)
+    events = events_of(catalog, names, source_tx_id, marker["lsn"])
     keys = [event.after["business_key"] for event in events if event.after and "business_key" in event.after]
-    return Resolution(
-        source_tx_id, dict(Counter(f"{event.source_table} {event.op}" for event in events)), keys
-    )
+    changes = Counter(f"{event.source_table} {event.op}" for event in events)
+    return Resolution(source_tx_id, marker["lsn"], dict(changes), keys)
 
 
 def resolutions(catalog: Catalog, names: LakeNames) -> dict[tuple[int, int], str]:

@@ -12,24 +12,26 @@ The input is rows of `bronze.cdc_events` and a **cursor**. The cursor is one num
 
 ## How it works
 
-**Reading.** `pending_rows` in [bronze_reader.py](../../lake/applier/bronze_reader.py) first reads the END markers above the cursor, then every event of their transactions. Both reads use one snapshot, because the bronze writer may commit in between.
+**Reading.** `pending_rows` in [bronze_reader.py](../../lake/applier/bronze_reader.py) first reads the END markers above the cursor. Then it reads every event with one of their transaction ids, and every older END marker with one of these ids. All reads use one snapshot, because the bronze writer may commit in between.
 
 **Assembling.** `assemble` in [assembly.py](../../lake/applier/assembly.py) is a pure function: rows in, transactions out, no reading or writing.
 
 1. Collect the END markers above the cursor, by LSN. A marker that arrived twice counts once.
-2. Collect the events of those transactions. An event is identified by table, key and LSN, so a repeated one counts once.
+2. Find for each event the transaction that it belongs to (`end_of`, see below), and collect the events of those after the cursor. An event is identified by table, key and LSN, so a repeated one counts once.
 3. Go through the markers in LSN order, which is commit order. Compare the number of distinct events with the marker's `event_count`.
 4. If they are equal, the transaction is **complete**. If some are missing, stop. If there are more than the marker counts, raise an error: the counting rule itself would be wrong.
 
 **From transactions to rows.** `silver_rows` in [silver_rows.py](../../lake/applier/silver_rows.py) makes the rows for the three silver tables. Entries and lines are appended. An account changes, so only its newest row is kept: an upsert (update or insert) does not accept two rows with one key. Any operation that silver cannot take raises `UnsupportedChange`, although the checks before it should have caught it.
 
-### Three details that matter
+### Four details that matter
 
 - **Events are chosen by transaction id and not by LSN.** Transactions overlap. A long one writes early and commits late, so its events can lie below the cursor while its END marker lies above. A filter on the LSN of the events would lose them.
 - **Stop at the first incomplete transaction, do not skip it.** The cursor is one number. If a later transaction were applied, the cursor would pass the incomplete one, and no run would look at it again.
 - **The one assumption.** If an END marker is in bronze, so is every earlier one. This holds because the marker topic has one partition and the writer reads it in order.
 
-**A known limit.** Postgres uses transaction ids again after 2^32 transactions. Events are grouped by id alone, so bronze would then have two transactions under one id. `assemble` would count too many events and stop with an error. It would publish nothing wrong, but no later run could go on.
+- **The transaction id alone is not enough.** Postgres uses its ids again after 2^32 transactions, and bronze then has an older transaction with the same id. So an event belongs to the *first END marker with its id that is not before the event*. The older transaction ended before the newer one began, so its marker lies between the two and takes its own events. `resolve` and the queries in the incident report follow the same rule.
+
+If both transactions are above the cursor, the run stops with `ReusedTransactionId`. It applies nothing and leaves no run record. The checks and the report use the id as the name of a transaction, and two with one name would point at the wrong one ([ADR-0016](../adr/0016-two-source-transactions-with-one-id.md)).
 
 ## Why it is built this way
 
@@ -45,6 +47,7 @@ The input is rows of `bronze.cdc_events` and a **cursor**. The cursor is one num
 | Filter events by the cursor | Early events of a late transaction are lost | `test_an_event_below_the_cursor_belongs_to_a_transaction_that_commits_after_it` |
 | Skip an incomplete transaction | It is never applied | `test_an_incomplete_transaction_blocks_the_complete_ones_after_it` |
 | Order by transaction id | An old balance can overwrite a newer one | `test_commit_order_is_not_transaction_id_order` |
+| Group events by id alone | Events of an older transaction with the same id are counted too, and every run stops | `test_a_run_applies_the_newer_transaction_whole_and_nothing_of_the_older_one` |
 | Keep the first account image | Silver has an old balance | `test_only_the_newest_image_of_an_account_is_kept` |
 
 The strongest test is `test_any_reordering_and_repetition_gives_the_same_silver_rows` in [test_assembly_properties.py](../../tests/property/test_assembly_properties.py). It takes a recorded stream, delivers it in random orders with random repeats, and cuts it into several runs. Silver must be the same each time. The test found the assumption about the markers: with the markers shuffled over several runs, a transaction was lost.
@@ -57,7 +60,8 @@ On the real pipeline, scenario 1 sends every message again, once before a run an
 2. **Why is the key part of an event's identity? Is the LSN not enough?** One log record can hold several rows, which then share an LSN. The table is part of it too, because one truncate can name several tables and has no key.
 3. **Can one stuck transaction hold up everything?** Yes, on purpose. The alternative is a published ledger with a hole. The run waits, and then fails with a message that names the transaction.
 4. **Why is the cursor an LSN and not a time?** Two commits can have the same time, and clocks can jump. The LSN of the END marker is unique and rises in commit order.
-5. **Where is the cursor stored?** In the latest `complete` record of `ops.audit_runs`. It moves only when a publish has finished, so a run that failed is simply repeated.
+5. **What if a transaction id comes twice?** Then position decides. An event belongs to the first END marker with its id that follows it, so the older transaction keeps its events.
+6. **Where is the cursor stored?** In the latest `complete` record of `ops.audit_runs`. It moves only when a publish has finished, so a run that failed is simply repeated.
 
 ## Look for yourself
 

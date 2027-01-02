@@ -125,17 +125,28 @@ def _silver(names: LakeNames, targets: Mapping[str, int], empty_tables: Collecti
     }
 
 
+def belongs_to(names: LakeNames, source_tx_id: str, end_lsn: str) -> str:
+    """The condition that the bronze row `change` is an event of this source transaction. The same rule as
+    `end_of` in lake/applier/assembly.py: no END marker with its id lies between the two, because an
+    older transaction can have had the same id."""
+    return f"""change.source_table <> '{MARKER_TABLE}' AND change.source_tx_id = {source_tx_id}
+AND change.lsn <= {end_lsn} AND NOT EXISTS (SELECT 1 FROM {names.bronze_events} AS older
+WHERE older.source_table = '{MARKER_TABLE}' AND older.op = 'END' AND older.source_tx_id = {source_tx_id}
+AND older.lsn >= change.lsn AND older.lsn < {end_lsn})"""
+
+
 def _events(names: LakeNames, cursor: int, last_lsn: int, not_applied: Sequence[int]) -> str:
     """The changes that the run applied, or for C4 the ones that it looked at."""
     # Debezium can send an event twice, hence DISTINCT. The transactions are chosen by their END
     # markers and not by the LSN of an event, as in `bronze_reader.pending_rows`.
-    select = f"""SELECT DISTINCT source_tx_id, source_table, op, lsn, key, before, after
-FROM {names.bronze_events}
-WHERE source_table <> '{MARKER_TABLE}' AND source_tx_id IN (
-SELECT source_tx_id FROM {names.bronze_events}
-WHERE source_table = '{MARKER_TABLE}' AND op = 'END' AND lsn > {cursor} AND lsn <= {last_lsn})"""
+    select = f"""SELECT DISTINCT change.source_tx_id, change.source_table, change.op, change.lsn, change.key,
+change.before, change.after
+FROM {names.bronze_events} AS change, (
+SELECT DISTINCT source_tx_id, lsn AS end_lsn FROM {names.bronze_events}
+WHERE source_table = '{MARKER_TABLE}' AND op = 'END' AND lsn > {cursor} AND lsn <= {last_lsn}) AS pending
+WHERE {belongs_to(names, "pending.source_tx_id", "pending.end_lsn")}"""
     if not_applied:
-        select += f"\nAND source_tx_id NOT IN ({', '.join(map(str, not_applied))})"
+        select += f"\nAND change.source_tx_id NOT IN ({', '.join(map(str, not_applied))})"
     return select
 
 

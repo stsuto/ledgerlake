@@ -28,7 +28,7 @@ C checks are about rows and the schema, I checks about ledger rules (invariants)
 
 ## How it works
 
-**C5 runs first,** in Postgres, in the checkpoint's transaction. The contract is `SOURCE_CONTRACT` in [source_schema.py](../../lake/audit/source_schema.py). A new nullable column passes. Anything else blocks the run before it reads bronze.
+**C5 runs first,** in Postgres, in the checkpoint's transaction. The contract is `SOURCE_CONTRACT` in [source_schema.py](../../lake/audit/source_schema.py). A new nullable column passes. Anything else blocks the run before it reads bronze. Scenario 8 shows it with a changed type: `test_a_changed_type_blocks_until_it_is_put_back`. `resolve` cannot clear it, because no single transaction is at fault.
 
 **C4 runs next,** on the change events, before anything is written. [C4.sql](../../lake/audit/checks/C4.sql) says what is allowed: inserts, and account updates in which only the three counters change. It returns everything else.
 

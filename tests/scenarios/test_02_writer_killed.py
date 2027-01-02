@@ -9,9 +9,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from collections import defaultdict
-
-from pyiceberg.catalog import Catalog
 
 from lake import crashpoints, stack
 from lake.applier.run import Outcome, run
@@ -19,17 +16,12 @@ from lake.catalog import connect_catalog
 from lake.settings import REPO_ROOT, StackSettings
 from lake.tables import LakeNames
 from source.seeder.traffic import plan_traffic, run_traffic
-from tests.integration.pipeline import assert_silver_equals_source, wait_until_in_bronze, write_sentinel
-
-
-def offsets_in_bronze(catalog: Catalog) -> dict[tuple[str, int], list[int]]:
-    """The offsets in bronze for each topic and partition, sorted, repeated ones included."""
-    fields = ("topic", "partition", "offset")
-    rows = catalog.load_table(LakeNames().bronze_events).scan(selected_fields=fields).to_arrow().to_pylist()
-    offsets: dict[tuple[str, int], list[int]] = defaultdict(list)
-    for row in rows:
-        offsets[row["topic"], row["partition"]].append(row["offset"])
-    return {partition: sorted(found) for partition, found in offsets.items()}
+from tests.integration.pipeline import (
+    assert_silver_equals_source,
+    offsets_in_bronze,
+    wait_until_in_bronze,
+    write_sentinel,
+)
 
 
 def test_a_writer_killed_after_its_commit_leaves_no_duplicate(lake_stack: StackSettings) -> None:
