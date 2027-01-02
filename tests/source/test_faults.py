@@ -149,7 +149,10 @@ def test_changed_type_and_back(
 
     [changed] = schema_mismatches(source)
     assert (changed["column_name"], changed["found"]) == ("amount_minor", "numeric NOT NULL")
-    # The entry was written with the new type, and everything else before it: two captures of three lines.
+    # The merchants were funded before the change, and only the entry came after it. Postgres writes every
+    # row again when the type changes, so the six lines of the two fundings have one transaction id.
+    written = app.execute("SELECT xmin::text::bigint, count(*) FROM journal_lines GROUP BY 1 ORDER BY 1")
+    assert [count for _, count in written] == [6, 2]
     on_entry = {
         row[0] for row in app.execute("SELECT account_id FROM journal_lines WHERE entry_id = %s", (entry_id,))
     }
@@ -171,6 +174,41 @@ def test_changed_type_and_back(
     assert amounts(app) == {line: (account, text[:-3]) for line, (account, text) in before.items()}
 
 
+def test_delete_of_a_line(
+    app: psycopg.Connection, superuser: psycopg.Connection, eur: PlatformAccounts
+) -> None:
+    debit_account = faults.open_fault_merchant(app, eur, 10_000)
+    credit_account = faults.open_fault_merchant(app, eur, 10_000)
+
+    entry_id = faults.post_balanced_entry(app, "delete-line", "EUR", debit_account, credit_account, 400)
+
+    # Until here it is an entry like any other.
+    ledger_checks.assert_ledger_is_sound(app)
+    app.commit()
+    written = app.execute("SELECT xmin::text, id FROM journal_lines WHERE line_no = 2 ORDER BY id").fetchall()
+    lines = app.execute("SELECT count(*) FROM journal_lines").fetchone()
+    app.commit()
+
+    line_id = faults.delete_line(superuser, entry_id)
+
+    left = app.execute(
+        "SELECT line_no, account_id, side, amount_minor FROM journal_lines WHERE entry_id = %s", (entry_id,)
+    ).fetchall()
+    assert left == [(2, credit_account, "CREDIT", 400)]
+    assert app.execute("SELECT count(*) FROM journal_lines WHERE id = %s", (line_id,)).fetchone() == (0,)
+    # Nothing else has changed: no other line, and no balance.
+    assert lines is not None
+    assert app.execute("SELECT count(*) FROM journal_lines").fetchone() == (lines[0] - 1,)
+    again = app.execute("SELECT xmin::text, id FROM journal_lines WHERE line_no = 2 ORDER BY id").fetchall()
+    assert again == written
+    assert balance_and_version(app, debit_account) == (9_310, 2)
+    assert balance_and_version(app, credit_account) == (10_110, 2)
+    assert superuser.execute("SHOW session_replication_role").fetchone() == ("origin",)
+    # A line that is not there is an error, and not a fault that did nothing.
+    with pytest.raises(ValueError, match="has no first line"):
+        faults.delete_line(superuser, entry_id)
+
+
 def test_no_fault_touches_a_platform_account(
     app: psycopg.Connection, superuser: psycopg.Connection, eur: PlatformAccounts
 ) -> None:
@@ -180,7 +218,9 @@ def test_no_fault_touches_a_platform_account(
         faults.inject_unbalanced_entry(superuser, "EUR", first, second, 100, 90),
         faults.inject_line_on_missing_account(superuser, "EUR", first, 50),
         faults.inject_missing_counter_updates(app, "EUR", first, second, 300),
+        faults.post_balanced_entry(app, "delete-line", "EUR", first, second, 400),
     ]
+    faults.delete_line(superuser, ids[-1])
     on_platform = app.execute(
         "SELECT count(*) FROM journal_lines l JOIN accounts a ON a.id = l.account_id "
         "WHERE l.entry_id = ANY(%s) AND a.merchant_id IS NULL",

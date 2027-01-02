@@ -234,7 +234,16 @@ def test_resolve_needs_an_id_and_a_reason(args: list[str]) -> None:
 
 
 @pytest.mark.parametrize(
-    "kind", ["unbalanced", "missing-account", "missing-counters", "change-type", "restore-type", "redelivery"]
+    "kind",
+    [
+        "unbalanced",
+        "missing-account",
+        "missing-counters",
+        "delete-line",
+        "change-type",
+        "restore-type",
+        "redelivery",
+    ],
 )
 def test_every_fault_has_a_command(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     done: list[str] = []

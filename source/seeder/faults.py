@@ -31,8 +31,9 @@ MISSING_ACCOUNT_ID = -1
 UNBALANCED = "unbalanced"
 MISSING_ACCOUNT = "missing-account"
 MISSING_COUNTERS = "missing-counters"
+DELETE_LINE = "delete-line"
 CHANGE_TYPE = "change-type"
-FAULTS = (UNBALANCED, MISSING_ACCOUNT, MISSING_COUNTERS, CHANGE_TYPE)
+FAULTS = (UNBALANCED, MISSING_ACCOUNT, MISSING_COUNTERS, DELETE_LINE, CHANGE_TYPE)
 RESTORE_TYPE = "restore-type"  # puts back what CHANGE_TYPE did, and writes no entry
 
 # The type of journal_lines.amount_minor, as it should be and as the fault makes it.
@@ -59,6 +60,10 @@ def inject(settings: SourceSettings, fault: str) -> uuid.UUID:
             # written while the type is changed goes to quarantine: they would be degraded for good.
             set_amount_type(settings, CHANGED_AMOUNT_TYPE)
             return post_balanced_entry(app, CHANGE_TYPE, "EUR", first, second, 100)
+        if fault == DELETE_LINE:
+            entry_id = post_balanced_entry(app, DELETE_LINE, "EUR", first, second, 400)
+            delete_line(superuser, entry_id)
+            return entry_id
         raise ValueError(f"unknown fault {fault!r}")
 
 
@@ -156,6 +161,25 @@ def require_unchanged_amount_type(settings: SourceSettings) -> None:
         ).fetchone()
     if row != (AMOUNT_TYPE,):
         raise SystemExit("dev fault: the type is changed already. `uv run ledgerlake dev fault restore-type`")
+
+
+def delete_line(superuser_conn: psycopg.Connection, entry_id: uuid.UUID) -> int:
+    """Delete the first line of an entry, in a transaction that does nothing else. Returns the line's id.
+
+    The account keeps its balance, so in the source the balance and the lines now disagree."""
+    try:
+        # Without the trigger that rejects every delete. Until the commit only, as above.
+        superuser_conn.execute("SET LOCAL session_replication_role = replica")
+        deleted = superuser_conn.execute(
+            "DELETE FROM journal_lines WHERE entry_id = %s AND line_no = 1 RETURNING id", (entry_id,)
+        ).fetchone()
+        if deleted is None:
+            raise ValueError(f"entry {entry_id} has no first line")
+        superuser_conn.commit()
+        return int(deleted[0])
+    except BaseException:
+        superuser_conn.rollback()
+        raise
 
 
 def _write_in_replica_session(

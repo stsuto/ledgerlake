@@ -268,7 +268,8 @@ def _bronze(catalog: Catalog, fields: tuple[str, ...]) -> list[tuple[Any, ...]]:
 
 
 def silver_is_the_source(settings: StackSettings, catalog: Catalog) -> None:
-    """Every entry and every line of Postgres is in silver once, except those in quarantine."""
+    """Every entry and every line of Postgres is in silver once, except those in quarantine. Quarantine
+    counts in both directions: silver still has a row whose delete is there."""
     rejected = quarantined_events(catalog, NAMES, complete_runs(catalog, NAMES))
     with connect(settings.source, APP) as conn:
         for table, silver in (
@@ -276,12 +277,16 @@ def silver_is_the_source(settings: StackSettings, catalog: Catalog) -> None:
             ("journal_lines", NAMES.silver_lines),
         ):
             source = {row[0] for row in conn.execute(f"SELECT id::text FROM {table}".encode())}
-            in_quarantine = {str(e.after["id"]) for e in rejected if e.source_table == table and e.after}
+            changes = [event for event in rejected if event.source_table == table]
+            inserted = {str(event.after["id"]) for event in changes if event.op == "c" and event.after}
+            deleted = {str(event.before["id"]) for event in changes if event.op == "d" and event.before}
             ids = catalog.load_table(silver).scan(selected_fields=("id",)).to_arrow()["id"].to_pylist()
             fact = f"{silver} has each of the {len(source)} rows of Postgres once"
-            if in_quarantine:
-                fact += f", except the {len(in_quarantine)} in quarantine"
-            expect(sorted(map(str, ids)) == sorted(source - in_quarantine), fact)
+            if inserted:
+                fact += f", except the {len(inserted)} in quarantine"
+            if kept := deleted - inserted:
+                fact += f", and {len(kept)} whose delete is in quarantine"
+            expect(sorted(map(str, ids)) == sorted((source - inserted) | kept), fact)
 
 
 def balances_shown(output: str) -> dict[str, int]:
