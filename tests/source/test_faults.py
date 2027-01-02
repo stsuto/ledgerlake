@@ -1,4 +1,4 @@
-"""Milestone 1: "the three MVP faults in Postgres exist".
+"""Milestone 1: "the three MVP faults in Postgres exist". Milestone 5a adds to them.
 
 Each fault commits in Postgres and leaves exactly the damage it is named for, on fault
 merchants' accounts only.
@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from typing import Any
 
 import psycopg
 import pytest
 
-from source.connection import APP, SourceSettings, connect
+from lake.audit.source_schema import offending_columns
+from source.connection import APP, RUN, SourceSettings, connect
 from source.seeder import faults
 from source.seeder.entries import PlatformAccounts
 from source.seeder.posting import Outcome, load_platform_accounts, post_reversal, read_entry
@@ -125,6 +127,48 @@ def test_missing_counter_updates(app: psycopg.Connection, eur: PlatformAccounts)
         (debit_account, 9_710, 9_410),
         (credit_account, 9_710, 10_010),
     ]
+
+
+def amounts(conn: psycopg.Connection) -> dict[int, tuple[int, str]]:
+    """The account and the amount of every line, by line id."""
+    rows = conn.execute("SELECT id, account_id, amount_minor::text FROM journal_lines").fetchall()
+    conn.commit()
+    return {row[0]: (row[1], row[2]) for row in rows}
+
+
+def schema_mismatches(source: SourceSettings) -> list[dict[str, Any]]:
+    """What C5 finds, asked as the run asks it: the seeder's role may not see every captured table."""
+    with connect(source, RUN) as conn:
+        return offending_columns(conn)
+
+
+def test_changed_type_and_back(
+    source: SourceSettings, app: psycopg.Connection, eur: PlatformAccounts
+) -> None:
+    entry_id = faults.inject(source, faults.CHANGE_TYPE)
+
+    [changed] = schema_mismatches(source)
+    assert (changed["column_name"], changed["found"]) == ("amount_minor", "numeric NOT NULL")
+    # The entry was written with the new type, and everything else before it: two captures of three lines.
+    on_entry = {
+        row[0] for row in app.execute("SELECT account_id FROM journal_lines WHERE entry_id = %s", (entry_id,))
+    }
+    platform = {eur.processor_receivable, eur.bank_cash, eur.fee_revenue}
+    assert len(on_entry) == 2
+    assert not on_entry & platform
+    assert all(amount.endswith(".00") for _, amount in amounts(app).values())
+    ledger_checks.assert_ledger_is_sound(app)
+    app.commit()
+
+    # A second time is refused before anything is written.
+    before = amounts(app)
+    with pytest.raises(SystemExit, match="restore-type"):
+        faults.inject(source, faults.CHANGE_TYPE)
+    assert amounts(app) == before
+
+    faults.set_amount_type(source, faults.AMOUNT_TYPE)
+    assert schema_mismatches(source) == []
+    assert amounts(app) == {line: (account, text[:-3]) for line, (account, text) in before.items()}
 
 
 def test_no_fault_touches_a_platform_account(

@@ -19,9 +19,9 @@ from datetime import UTC, datetime
 
 import psycopg
 
-from source.connection import APP, SourceSettings, connect
+from source.connection import APP, OWNER, SourceSettings, connect
 from source.seeder import entries
-from source.seeder.entries import CAPTURE, FAULT_KEY_PREFIX, Line, PlatformAccounts
+from source.seeder.entries import CAPTURE, FAULT_KEY_PREFIX, Entry, Line, PlatformAccounts
 from source.seeder.money import CREDIT, DEBIT, balance_change
 from source.seeder.posting import Outcome, load_platform_accounts, open_merchant_account, post_entry
 
@@ -31,11 +31,19 @@ MISSING_ACCOUNT_ID = -1
 UNBALANCED = "unbalanced"
 MISSING_ACCOUNT = "missing-account"
 MISSING_COUNTERS = "missing-counters"
-FAULTS = (UNBALANCED, MISSING_ACCOUNT, MISSING_COUNTERS)
+CHANGE_TYPE = "change-type"
+FAULTS = (UNBALANCED, MISSING_ACCOUNT, MISSING_COUNTERS, CHANGE_TYPE)
+RESTORE_TYPE = "restore-type"  # puts back what CHANGE_TYPE did, and writes no entry
+
+# The type of journal_lines.amount_minor, as it should be and as the fault makes it.
+AMOUNT_TYPE = "bigint"
+CHANGED_AMOUNT_TYPE = "numeric(20,2)"
 
 
 def inject(settings: SourceSettings, fault: str) -> uuid.UUID:
     """Write one fault, on two new fault merchants in EUR. Returns the id of the broken entry."""
+    if fault == CHANGE_TYPE:
+        require_unchanged_amount_type(settings)
     with connect(settings, APP) as app, connect(settings, settings.superuser) as superuser:
         platform = load_platform_accounts(app)["EUR"]
         first = open_fault_merchant(app, platform, 10_000)
@@ -46,6 +54,11 @@ def inject(settings: SourceSettings, fault: str) -> uuid.UUID:
             return inject_line_on_missing_account(superuser, "EUR", first, 50)
         if fault == MISSING_COUNTERS:
             return inject_missing_counter_updates(app, "EUR", first, second, 300)
+        if fault == CHANGE_TYPE:
+            # Only now, with both merchants funded. The funding touches platform accounts, and what is
+            # written while the type is changed goes to quarantine: they would be degraded for good.
+            set_amount_type(settings, CHANGED_AMOUNT_TYPE)
+            return post_balanced_entry(app, CHANGE_TYPE, "EUR", first, second, 100)
         raise ValueError(f"unknown fault {fault!r}")
 
 
@@ -105,6 +118,44 @@ def inject_missing_counter_updates(
     except BaseException:
         app_conn.rollback()
         raise
+
+
+def post_balanced_entry(
+    app_conn: psycopg.Connection,
+    fault: str,
+    currency: str,
+    debit_account_id: int,
+    credit_account_id: int,
+    amount_minor: int,
+) -> uuid.UUID:
+    """A sound entry between two fault merchants, written like any other. What is wrong with it is done
+    before or after."""
+    entry_id = uuid.uuid4()
+    lines = (Line(debit_account_id, DEBIT, amount_minor), Line(credit_account_id, CREDIT, amount_minor))
+    entry = Entry(entry_id, CAPTURE, f"{FAULT_KEY_PREFIX}{fault}:{entry_id}", currency, lines)
+    outcome = post_entry(app_conn, entry)
+    if outcome is not Outcome.POSTED:
+        raise ValueError(f"the entry was not posted: {outcome.value}")
+    return entry_id
+
+
+def set_amount_type(settings: SourceSettings, sql_type: str) -> None:
+    """Change the type of `journal_lines.amount_minor`, as the owner of the table. Postgres rewrites the
+    table for it, and change capture sees none of that: no row has changed."""
+    assert sql_type in (AMOUNT_TYPE, CHANGED_AMOUNT_TYPE)
+    with connect(settings, OWNER) as owner:
+        owner.execute(f"ALTER TABLE journal_lines ALTER COLUMN amount_minor TYPE {sql_type}".encode())
+
+
+def require_unchanged_amount_type(settings: SourceSettings) -> None:
+    """A second `change-type` would fund its merchants while the type is changed already."""
+    with connect(settings, APP) as app:
+        row = app.execute(
+            "SELECT data_type FROM information_schema.columns "
+            "WHERE table_name = 'journal_lines' AND column_name = 'amount_minor'"
+        ).fetchone()
+    if row != (AMOUNT_TYPE,):
+        raise SystemExit("dev fault: the type is changed already. `uv run ledgerlake dev fault restore-type`")
 
 
 def _write_in_replica_session(

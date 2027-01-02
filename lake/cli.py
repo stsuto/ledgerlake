@@ -33,7 +33,7 @@ from lake.query import connect_lake, print_query, query, use_utf8
 from lake.settings import REPO_ROOT as REPO_ROOT
 from lake.settings import StackSettings, load_lake_settings, load_stack_settings
 from lake.tables import LakeNames
-from source.seeder.faults import FAULTS
+from source.seeder.faults import FAULTS, RESTORE_TYPE
 from source.seeder.traffic import DEFAULT_CONNECTIONS
 
 # The two test layers that need the compose stack (SPEC.md, "Testing and CI").
@@ -64,7 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
     seed.add_argument("--merchants", type=int, default=5)
 
     fault = dev_commands.add_parser("fault", help="write broken data to the source, or repeat messages")
-    fault.add_argument("kind", choices=(*FAULTS, stack.REDELIVERY))
+    fault.add_argument("kind", choices=(*FAULTS, RESTORE_TYPE, stack.REDELIVERY))
 
     commands.add_parser("init", help="create the lake tables, verify the DuckDB extensions")
     run_command = commands.add_parser("run", help="one applier and audit run")
