@@ -1,6 +1,6 @@
 # ADR-0007: assembling source transactions from bronze
 
-Date: 2026-12-28. Status: accepted for milestone 2; the owner reviews it with the M2 check-in.
+Date: 2026-12-28. Status: accepted for milestone 2; the owner reviews it with the M2 check-in. Since milestone 5a the transaction id alone no longer decides which events belong together: ADR-0016.
 
 ## 1. Context
 
