@@ -1,4 +1,4 @@
-"""Milestone 1: "the three MVP faults in Postgres exist".
+"""Milestone 1: "the three MVP faults in Postgres exist". Milestone 5a adds to them.
 
 Each fault commits in Postgres and leaves exactly the damage it is named for, on fault
 merchants' accounts only.
@@ -127,6 +127,41 @@ def test_missing_counter_updates(app: psycopg.Connection, eur: PlatformAccounts)
     ]
 
 
+def test_delete_of_a_line(
+    app: psycopg.Connection, superuser: psycopg.Connection, eur: PlatformAccounts
+) -> None:
+    debit_account = faults.open_fault_merchant(app, eur, 10_000)
+    credit_account = faults.open_fault_merchant(app, eur, 10_000)
+
+    entry_id = faults.post_balanced_entry(app, "delete-line", "EUR", debit_account, credit_account, 400)
+
+    # Until here it is an entry like any other.
+    ledger_checks.assert_ledger_is_sound(app)
+    app.commit()
+    written = app.execute("SELECT xmin::text, id FROM journal_lines WHERE line_no = 2 ORDER BY id").fetchall()
+    lines = app.execute("SELECT count(*) FROM journal_lines").fetchone()
+    app.commit()
+
+    line_id = faults.delete_line(superuser, entry_id)
+
+    left = app.execute(
+        "SELECT line_no, account_id, side, amount_minor FROM journal_lines WHERE entry_id = %s", (entry_id,)
+    ).fetchall()
+    assert left == [(2, credit_account, "CREDIT", 400)]
+    assert app.execute("SELECT count(*) FROM journal_lines WHERE id = %s", (line_id,)).fetchone() == (0,)
+    # Nothing else has changed: no other line, and no balance.
+    assert lines is not None
+    assert app.execute("SELECT count(*) FROM journal_lines").fetchone() == (lines[0] - 1,)
+    again = app.execute("SELECT xmin::text, id FROM journal_lines WHERE line_no = 2 ORDER BY id").fetchall()
+    assert again == written
+    assert balance_and_version(app, debit_account) == (9_310, 2)
+    assert balance_and_version(app, credit_account) == (10_110, 2)
+    assert superuser.execute("SHOW session_replication_role").fetchone() == ("origin",)
+    # A line that is not there is an error, and not a fault that did nothing.
+    with pytest.raises(ValueError, match="has no first line"):
+        faults.delete_line(superuser, entry_id)
+
+
 def test_no_fault_touches_a_platform_account(
     app: psycopg.Connection, superuser: psycopg.Connection, eur: PlatformAccounts
 ) -> None:
@@ -136,7 +171,9 @@ def test_no_fault_touches_a_platform_account(
         faults.inject_unbalanced_entry(superuser, "EUR", first, second, 100, 90),
         faults.inject_line_on_missing_account(superuser, "EUR", first, 50),
         faults.inject_missing_counter_updates(app, "EUR", first, second, 300),
+        faults.post_balanced_entry(app, "delete-line", "EUR", first, second, 400),
     ]
+    faults.delete_line(superuser, ids[-1])
     on_platform = app.execute(
         "SELECT count(*) FROM journal_lines l JOIN accounts a ON a.id = l.account_id "
         "WHERE l.entry_id = ANY(%s) AND a.merchant_id IS NULL",

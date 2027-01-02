@@ -233,7 +233,9 @@ def test_resolve_needs_an_id_and_a_reason(args: list[str]) -> None:
         cli.main(["resolve", *args])
 
 
-@pytest.mark.parametrize("kind", ["unbalanced", "missing-account", "missing-counters", "redelivery"])
+@pytest.mark.parametrize(
+    "kind", ["unbalanced", "missing-account", "missing-counters", "delete-line", "redelivery"]
+)
 def test_every_fault_has_a_command(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     done: list[str] = []
     monkeypatch.setattr(cli, "load_stack_settings", lambda: None)

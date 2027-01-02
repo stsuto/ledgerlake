@@ -21,7 +21,7 @@ import psycopg
 
 from source.connection import APP, SourceSettings, connect
 from source.seeder import entries
-from source.seeder.entries import CAPTURE, FAULT_KEY_PREFIX, Line, PlatformAccounts
+from source.seeder.entries import CAPTURE, FAULT_KEY_PREFIX, Entry, Line, PlatformAccounts
 from source.seeder.money import CREDIT, DEBIT, balance_change
 from source.seeder.posting import Outcome, load_platform_accounts, open_merchant_account, post_entry
 
@@ -31,7 +31,8 @@ MISSING_ACCOUNT_ID = -1
 UNBALANCED = "unbalanced"
 MISSING_ACCOUNT = "missing-account"
 MISSING_COUNTERS = "missing-counters"
-FAULTS = (UNBALANCED, MISSING_ACCOUNT, MISSING_COUNTERS)
+DELETE_LINE = "delete-line"
+FAULTS = (UNBALANCED, MISSING_ACCOUNT, MISSING_COUNTERS, DELETE_LINE)
 
 
 def inject(settings: SourceSettings, fault: str) -> uuid.UUID:
@@ -46,6 +47,10 @@ def inject(settings: SourceSettings, fault: str) -> uuid.UUID:
             return inject_line_on_missing_account(superuser, "EUR", first, 50)
         if fault == MISSING_COUNTERS:
             return inject_missing_counter_updates(app, "EUR", first, second, 300)
+        if fault == DELETE_LINE:
+            entry_id = post_balanced_entry(app, DELETE_LINE, "EUR", first, second, 400)
+            delete_line(superuser, entry_id)
+            return entry_id
         raise ValueError(f"unknown fault {fault!r}")
 
 
@@ -104,6 +109,44 @@ def inject_missing_counter_updates(
         return entry_id
     except BaseException:
         app_conn.rollback()
+        raise
+
+
+def post_balanced_entry(
+    app_conn: psycopg.Connection,
+    fault: str,
+    currency: str,
+    debit_account_id: int,
+    credit_account_id: int,
+    amount_minor: int,
+) -> uuid.UUID:
+    """A sound entry between two fault merchants, written like any other. What is wrong with it is done
+    before or after."""
+    entry_id = uuid.uuid4()
+    lines = (Line(debit_account_id, DEBIT, amount_minor), Line(credit_account_id, CREDIT, amount_minor))
+    entry = Entry(entry_id, CAPTURE, f"{FAULT_KEY_PREFIX}{fault}:{entry_id}", currency, lines)
+    outcome = post_entry(app_conn, entry)
+    if outcome is not Outcome.POSTED:
+        raise ValueError(f"the entry was not posted: {outcome.value}")
+    return entry_id
+
+
+def delete_line(superuser_conn: psycopg.Connection, entry_id: uuid.UUID) -> int:
+    """Delete the first line of an entry, in a transaction that does nothing else. Returns the line's id.
+
+    The account keeps its balance, so in the source the balance and the lines now disagree."""
+    try:
+        # Without the trigger that rejects every delete. Until the commit only, as above.
+        superuser_conn.execute("SET LOCAL session_replication_role = replica")
+        deleted = superuser_conn.execute(
+            "DELETE FROM journal_lines WHERE entry_id = %s AND line_no = 1 RETURNING id", (entry_id,)
+        ).fetchone()
+        if deleted is None:
+            raise ValueError(f"entry {entry_id} has no first line")
+        superuser_conn.commit()
+        return int(deleted[0])
+    except BaseException:
+        superuser_conn.rollback()
         raise
 
 
