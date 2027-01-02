@@ -65,6 +65,8 @@ It refuses, with or without `--yes`:
 
 The whole story, from the fault to the run that publishes again, is scenario 3: `test_an_unbalanced_entry_blocks_until_it_is_resolved`.
 
+**Quarantine works in both directions.** In scenario 9 a journal line is deleted in the source: `test_a_deleted_line_blocks_until_the_delete_is_resolved`. What goes to quarantine is the delete. Silver keeps the line, so from then on it has one line *more* than Postgres, and S1 expects exactly that. The entry itself is sound and stays published. Only the account of the deleted line is degraded.
+
 ## Questions an interviewer may ask
 
 1. **After a quarantine, silver and the source differ for ever. How can you still find a real loss?** The run knows exactly which rows it left out. S1 takes their count and amounts off the checkpoint, so one cent of difference is still an error.

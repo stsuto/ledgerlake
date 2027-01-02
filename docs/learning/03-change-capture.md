@@ -26,6 +26,7 @@ Debezium's settings are in [application.properties](../../infra/debezium/applica
 | `slot.name=ledgerlake` | Debezium must use our slot and not make its own |
 | `publication.autocreate.mode=disabled` | A wrong name stops Debezium, instead of publishing all tables |
 | `skipped.operations=none` | By default a truncate would be dropped, and nobody would know |
+| `decimal.handling.mode=string` | No column is a decimal, until somebody changes the type of an amount. It then arrives as text such as `100.00`, which S1 can read. By default it is encoded bytes |
 | `provide.transaction.metadata=true` | Sends the BEGIN and END markers |
 
 **Transaction markers.** For each source transaction, Debezium sends a BEGIN and an END to the topic `ledger.transaction`. The END marker has `event_count`, the number of change events in the transaction. Its id is the Postgres transaction id, a colon and an LSN. On an END marker that LSN lies just past the commit record, so it rises in commit order. Assembly is built on these two facts ([07](07-assembly.md)).
