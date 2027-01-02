@@ -18,7 +18,7 @@ from tests.unit.test_reproduce import DUCKDB_CHECKS, inputs
     "sql",
     [
         *(check_query(check, inputs()) for check in DUCKDB_CHECKS),  # the commands of incident reports
-        transaction_query(LakeNames(), 812),
+        transaction_query(LakeNames(), 812, 99),
         BALANCES.format(at=" AT (VERSION => 5)"),
         "FROM silver.accounts",
         "DESCRIBE silver.accounts",

@@ -18,7 +18,14 @@ from lake.applier.quarantine import Rejected
 from lake.audit.findings import CanResolve, Finding, explain
 from lake.audit.gate import CheckResult
 from lake.audit.incident_text import markdown
-from lake.audit.reproduce import check_inputs, check_query, lake_command, schema_query, source_command
+from lake.audit.reproduce import (
+    belongs_to,
+    check_inputs,
+    check_query,
+    lake_command,
+    schema_query,
+    source_command,
+)
 from lake.audit.source_schema import CHECK as SCHEMA_CHECK
 from lake.settings import REPO_ROOT
 from lake.tables import LakeNames
@@ -119,7 +126,7 @@ def _to_look_at(incident: Incident, findings: Sequence[Finding]) -> list[dict[st
     for transaction in incident.transactions:
         tx = transaction.source_tx_id
         if checks := [finding.check for finding in findings if tx in finding.to_resolve]:
-            query = transaction_query(incident.names, tx)
+            query = transaction_query(incident.names, tx, transaction.end_lsn)
             found.append(
                 {
                     "source_tx_id": tx,
@@ -182,8 +189,9 @@ def _reproduce(incident: Incident, check: str) -> tuple[str, str]:
     return query, lake_command(query)
 
 
-def transaction_query(names: LakeNames, source_tx_id: int) -> str:
-    """What one source transaction did, one row per change. `ledgerlake resolve` shows it too."""
+def transaction_query(names: LakeNames, source_tx_id: int, end_lsn: int) -> str:
+    """What the source transaction with its END marker at `end_lsn` did, one row per change. `ledgerlake
+    resolve` shows it too."""
     # Single fields, not the row images: DuckDB cuts long text off when it prints a table, and the
     # amounts are what a person has to see before a `resolve` that cannot be taken back.
     return (
@@ -194,6 +202,6 @@ def transaction_query(names: LakeNames, source_tx_id: int) -> str:
         # Distinct: bronze holds a change twice if it was delivered twice, and an entry would then
         # seem to have twice its lines.
         "FROM (SELECT DISTINCT source_table, op, lsn, before, after "
-        f"FROM {names.bronze_events} "
-        f"WHERE source_tx_id = {source_tx_id} AND source_table <> '_transaction') ORDER BY lsn"
+        f"FROM {names.bronze_events} AS change "
+        f"WHERE {belongs_to(names, str(source_tx_id), str(end_lsn))}) ORDER BY lsn"
     )
