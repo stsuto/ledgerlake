@@ -29,7 +29,7 @@ ADR-0007 has the assembly, ADR-0009 the cut of the id to 32 bits, ADR-0014 what 
 - `pending_rows` in `lake/applier/bronze_reader.py` reads the END markers at or below the cursor as well, if they have one of the ids that the run takes. Without them, nothing would say where the older transaction ends.
 - `belongs_to` in `lake/audit/reproduce.py` is the same rule in SQL: no END marker with this id lies between the event and its own marker. The queries of the checks and the one that shows a source transaction use it.
 - `ReusedTransactionId` is the error. `assemble` raises it, and so does `end_marker`, which looks for a single transaction. Without the second, a run whose checkpoint has the id of a transaction that is still waiting could take that one for its checkpoint, and `resolve` could clear the wrong one.
-- `ledgerlake run` and `ledgerlake resolve` print the error as a message and exit with 1. The run has written its checkpoint to Postgres by then, and nothing to the lake.
+- `ledgerlake run` and `ledgerlake resolve` print the error as a message and exit with 1. The run has written its checkpoint to Postgres by then. In the lake it has done what every run does first: finished a publish that was interrupted, if there was one, and dropped the audit branches of earlier runs. It adds no snapshot, no run record and no branch of its own. Spec 0.13 said "writes nothing to the lake". The verifier showed that this is not so after an earlier run, and the owner chose to reword the criterion (spec 0.14).
 
 ## 4. Consequences
 
@@ -50,6 +50,7 @@ Each of these was tried, and the named tests failed. They are in `tests/integrat
 | `events_of`: select by id alone | `test_resolve_and_the_report_show_the_newer_transaction_only` |
 | `belongs_to`: select by id alone | `test_resolve_and_the_report_show_the_newer_transaction_only` |
 | `end_marker`: take the one with the lowest LSN, and do not raise | `test_a_run_does_not_take_another_transaction_for_its_checkpoint`, `test_with_both_above_the_cursor_the_run_stops_and_writes_nothing` |
+| The run: append a `blocked` record when it meets the error | `test_with_both_above_the_cursor_the_run_stops_and_writes_nothing`, `test_after_an_earlier_run_the_run_stops_and_only_the_old_branches_are_gone`, `test_a_run_does_not_take_another_transaction_for_its_checkpoint` |
 | `assemble`: do not raise on two above the cursor | `tests/unit/test_assembly.py`: `test_two_transactions_with_one_id_above_the_cursor_are_an_error` |
 
 ## 6. Interview questions

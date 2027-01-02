@@ -238,6 +238,41 @@ def test_with_both_above_the_cursor_the_run_stops_and_writes_nothing(
     assert records(catalog, names) == []
 
 
+def test_after_an_earlier_run_the_run_stops_and_only_the_old_branches_are_gone(
+    catalog: Catalog, names: LakeNames, recorded: RecordedSource
+) -> None:
+    """Every run first drops the branches that earlier ones left, and a run that publishes leaves some.
+    Apart from that, a run that stops changes nothing."""
+    rows = bronze_rows()
+    reused = reuse(rows)
+    recorded.commit(reused.first)
+    fill_bronze(catalog, names, reused.first)
+    assert run_once(recorded).outcome is Outcome.PUBLISHED
+    # Two of the transactions after that run have one id.
+    another = posted_transactions(rows)[-3]
+    waiting = [
+        row | {"source_tx_id": reused.older} if row["source_tx_id"] == another else row
+        for row in reused.second
+    ]
+    assert waiting != reused.second
+    recorded.commit(rows)
+    fill_bronze(catalog, names, waiting)
+    before = everything_in_the_lake(catalog, names)
+    record = records(catalog, names)[-1]
+    branch = f"audit_{record['run_id']}"
+    assert all(branch in before[table][1] for table in names.silver)
+
+    for _ in range(2):
+        with pytest.raises(ReusedTransactionId, match=f"have the id {reused.older};"):
+            run_once(recorded)
+
+        after = everything_in_the_lake(catalog, names)
+        for table, (snapshots, refs) in before.items():
+            kept = {name: ref for name, ref in refs.items() if name != branch}
+            assert after[table] == (snapshots, kept), table
+    assert records(catalog, names)[-1] == record
+
+
 def test_a_run_does_not_take_another_transaction_for_its_checkpoint(
     catalog: Catalog, names: LakeNames, recorded: RecordedSource, monkeypatch: pytest.MonkeyPatch
 ) -> None:

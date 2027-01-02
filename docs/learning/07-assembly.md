@@ -31,7 +31,7 @@ The input is rows of `bronze.cdc_events` and a **cursor**. The cursor is one num
 
 - **The transaction id alone is not enough.** Postgres uses its ids again after 2^32 transactions, and bronze then has an older transaction with the same id. So an event belongs to the *first END marker with its id that is not before the event*. The older transaction ended before the newer one began, so its marker lies between the two and takes its own events. `resolve` and the queries in the incident report follow the same rule.
 
-If both transactions are above the cursor, the run stops with `ReusedTransactionId` and writes nothing to the lake. The checks and the report use the id as the name of a transaction, and two with one name would point at the wrong one ([ADR-0016](../adr/0016-two-source-transactions-with-one-id.md)).
+If both transactions are above the cursor, the run stops with `ReusedTransactionId`. It applies nothing and leaves no run record. The checks and the report use the id as the name of a transaction, and two with one name would point at the wrong one ([ADR-0016](../adr/0016-two-source-transactions-with-one-id.md)).
 
 ## Why it is built this way
 
