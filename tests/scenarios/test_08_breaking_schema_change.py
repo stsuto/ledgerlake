@@ -75,7 +75,9 @@ def test_a_changed_type_blocks_until_it_is_put_back(fault_stack: StackSettings) 
     output = ledgerlake(fault_stack, "run")
 
     source_tx = source_tx_of(fault_stack, entry_id)
-    assert f"quarantined source transaction {source_tx} (C2): amount_minor is '100.00'" in output
+    [quarantined] = [line for line in output.splitlines() if "quarantined source transaction" in line]
+    assert f"source transaction {source_tx} (C2): journal_lines" in quarantined
+    assert "amount_minor is '100.00'" in quarantined
     record = records(catalog, NAMES)[-1]
     assert record["state"] == "complete"
     assert json.loads(record["check_results"])["S1"] == []  # it ran, and passed
