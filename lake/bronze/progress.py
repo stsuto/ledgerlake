@@ -16,13 +16,15 @@ from lake.topics import TOPICS
 TIMEOUT_SECONDS = 120.0
 
 
-def wait_until_bronze_has_every_message(bootstrap: str, catalog: Catalog) -> None:
+def wait_until_bronze_has_every_message(
+    bootstrap: str, catalog: Catalog, topics: tuple[str, ...] = TOPICS
+) -> None:
     """Wait for every message that is in Kafka now. Also for those that Debezium did not send, such
     as the copies of `redeliver`: no source transaction stands behind them."""
     consumer = Consumer({"bootstrap.servers": bootstrap, "group.id": "progress"})
     ends = {
         partition_key(topic, 0): consumer.get_watermark_offsets(TopicPartition(topic, 0), timeout=30)[1]
-        for topic in TOPICS
+        for topic in topics
     }
     consumer.close()
     deadline = time.monotonic() + TIMEOUT_SECONDS

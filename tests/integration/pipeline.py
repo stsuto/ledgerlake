@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections import defaultdict
 from typing import Any
 
 from pyiceberg.catalog import Catalog
@@ -76,6 +77,16 @@ def wait_until_in_bronze(catalog: Catalog, source_tx_id: int) -> None:
 def wait_until_bronze_has_every_message(settings: StackSettings, catalog: Catalog) -> None:
     """Every message that is in Kafka now. For messages that no source transaction stands behind."""
     progress.wait_until_bronze_has_every_message(settings.lake.kafka_bootstrap, catalog)
+
+
+def offsets_in_bronze(catalog: Catalog) -> dict[tuple[str, int], list[int]]:
+    """The offsets in bronze for each topic and partition, sorted, repeated ones included."""
+    fields = ("topic", "partition", "offset")
+    rows = catalog.load_table(LakeNames().bronze_events).scan(selected_fields=fields).to_arrow().to_pylist()
+    offsets: dict[tuple[str, int], list[int]] = defaultdict(list)
+    for row in rows:
+        offsets[row["topic"], row["partition"]].append(row["offset"])
+    return {partition: sorted(found) for partition, found in offsets.items()}
 
 
 def source_rows(settings: StackSettings, table: str) -> list[dict[str, Any]]:
