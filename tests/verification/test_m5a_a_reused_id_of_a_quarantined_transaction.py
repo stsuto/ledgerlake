@@ -14,8 +14,9 @@ each would be silent:
 The second test is the error with both above the cursor, as a person meets it: through the functions
 behind `ledgerlake run` and `ledgerlake resolve`, with their messages and their exit codes, after an
 earlier run has moved the cursor off zero. It holds the run to this: no snapshot, no move of `main`, no
-record, no resolution and no new branch. It does not hold it to "writes nothing to the lake": a run
-that came before has left its `audit_` branches, and the run that stops here has dropped them first.
+record, no resolution and no new branch. Spec 0.13 said "writes nothing to the lake", which this test
+showed to be untrue: a run that came before has left its `audit_` branches, and the run that stops
+here has dropped them first, in run step 1. Spec 0.14 says what is asserted here.
 
 The bronze and the silver here belong to the test (`LakeNames` with a suffix).
 """
@@ -297,9 +298,9 @@ def test_both_above_the_cursor_stop_the_commands_with_a_message_and_apply_nothin
     branches_after = audit_branches(catalog, names)
     print(f"  branches before: {branches_before}\n  branches after:  {branches_after}")
     for table, branches in branches_after.items():
-        # What this leaves open: every run first drops the branches that the run before it left, and
-        # so does a run that then stops here. With a run before it, "writes nothing to the lake" is
-        # therefore not true of the branches. The verifier's report of milestone 5a has this finding.
+        # Every run first drops the branches that the run before it left, and so does a run that then
+        # stops here. So there may be fewer branches than before, and never one more. Whether the old
+        # ones are gone is left open here: that is run step 1, not this error.
         assert branches <= branches_before[table], table
     assert resolutions(catalog, names) == {}
     # Each of the two runs wrote its checkpoint to the source before it read bronze, and nothing else.

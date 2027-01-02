@@ -9,11 +9,12 @@ Two things that the builder's scenario 8 leaves out.
    nothing written in between, and the topic must not grow at all. Then, through the whole fault, it
    must grow by exactly the number of lines that Postgres has gained. Scenario 8 looks at bronze, and
    drops rows with the same key and position before it counts.
-2. An amount with a fraction. Whoever turns `amount_minor` into a decimal wants to write `100.50`,
-   and ADR-0017 says that this is not covered: Postgres rounds the amount when the type is put back,
-   and "nothing shows that S1 would round the text in the same way". If it did not, S1 would fail in
-   every later run, alone, and `resolve` cannot clear S1 alone. So an entry with `100.50` on both
-   sides is written here while the type is changed, by the seeder's role in an ordinary session.
+2. An amount with a fraction. Whoever turns `amount_minor` into a decimal wants to write `100.50`.
+   When this test was written, ADR-0017 said that this was not covered: Postgres rounds the amount
+   when the type is put back, and "nothing shows that S1 would round the text in the same way". If it
+   did not, S1 would fail in every later run, alone, and `resolve` cannot clear S1 alone. So an entry
+   with `100.50` on both sides is written here while the type is changed, by the seeder's role in an
+   ordinary session. The ADR now names this test. Other fractions are not tried.
 
 On `fault_stack`: a quarantine cannot be undone. The key of the entry starts with `fault:`, which is how
 the other tests on that stack know the entries that are in quarantine. This file is the last one on
