@@ -160,7 +160,10 @@ def require_unchanged_amount_type(settings: SourceSettings) -> None:
             "WHERE table_name = 'journal_lines' AND column_name = 'amount_minor'"
         ).fetchone()
     if row != (AMOUNT_TYPE,):
-        raise SystemExit("dev fault: the type is changed already. `uv run ledgerlake dev fault restore-type`")
+        raise SystemExit(
+            "dev fault: the type is changed already. Put it back first: "
+            "`uv run ledgerlake dev fault restore-type`"
+        )
 
 
 def delete_line(superuser_conn: psycopg.Connection, entry_id: uuid.UUID) -> int:
