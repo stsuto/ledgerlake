@@ -46,6 +46,7 @@ Each of these was tried, and the named tests failed. They are in `tests/integrat
 | Change | Test that fails |
 | --- | --- |
 | `assemble`: group by id alone | `test_a_run_applies_the_newer_transaction_whole_and_nothing_of_the_older_one`, and four in `tests/unit/test_assembly.py` |
+| `pending_rows`: do not read the earlier END markers | `test_a_run_applies_the_newer_transaction_whole_and_nothing_of_the_older_one`, `test_resolve_and_the_report_show_the_newer_transaction_only` |
 | `events_of`: select by id alone | `test_resolve_and_the_report_show_the_newer_transaction_only` |
 | `belongs_to`: select by id alone | `test_resolve_and_the_report_show_the_newer_transaction_only` |
 | `end_marker`: take the first one it finds | `test_a_run_does_not_take_another_transaction_for_its_checkpoint`, `test_with_both_above_the_cursor_the_run_stops_and_writes_nothing` |

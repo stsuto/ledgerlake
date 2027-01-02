@@ -27,8 +27,8 @@ With little time, read 05, 07, 08 and 09. They hold the four ideas that the proj
 | Component | Code | Decision records | Note |
 | --- | --- | --- | --- |
 | Source schema | [source/schema/](../../source/schema/) | [0002](../adr/0002-source-schema-from-payment-ledger-recon.md), [0003](../adr/0003-source-setup-test-databases-and-tool-pins.md) | [01](01-source-schema.md) |
-| Seeder and faults | [source/seeder/](../../source/seeder/) | [0004](../adr/0004-seeder-design.md) | [02](02-seeder-and-faults.md) |
-| Change capture | [application.properties](../../infra/debezium/application.properties), [setup.py](../../source/schema/setup.py) | [0001](../adr/0001-spike-pinned-versions-and-answers.md), [0005](../adr/0005-the-stack-and-dev-up.md) | [03](03-change-capture.md) |
+| Seeder and faults | [source/seeder/](../../source/seeder/) | [0004](../adr/0004-seeder-design.md), [0017](../adr/0017-late-lines-a-changed-type-and-a-deleted-line.md) | [02](02-seeder-and-faults.md) |
+| Change capture | [application.properties](../../infra/debezium/application.properties), [setup.py](../../source/schema/setup.py) | [0001](../adr/0001-spike-pinned-versions-and-answers.md), [0005](../adr/0005-the-stack-and-dev-up.md), [0017](../adr/0017-late-lines-a-changed-type-and-a-deleted-line.md) | [03](03-change-capture.md) |
 | Kafka | [topics.py](../../lake/topics.py), [compose.yaml](../../compose.yaml) | [0001](../adr/0001-spike-pinned-versions-and-answers.md), [0006](../adr/0006-bronze-writer.md) | [04](04-kafka.md) |
 | Bronze writer | [lake/bronze/](../../lake/bronze/) | [0006](../adr/0006-bronze-writer.md) | [05](05-bronze-writer.md) |
 | Object storage, catalog, tables | [setup.py](../../lake/setup.py), [tables.py](../../lake/tables.py), [catalog.py](../../lake/catalog.py) | [0001](../adr/0001-spike-pinned-versions-and-answers.md), [0005](../adr/0005-the-stack-and-dev-up.md) | [06](06-storage-and-catalog.md) |

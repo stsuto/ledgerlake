@@ -48,6 +48,7 @@ Debezium's settings are in [application.properties](../../infra/debezium/applica
 | --- | --- | --- |
 | The check before Debezium starts | A typing error in the slot name loses all earlier rows | `test_dev_up_does_not_start_debezium_without_its_slot` |
 | The refusal to replace a lost slot | The gap is hidden | `test_a_lost_slot_is_not_created_again_once_there_are_rows` |
+| `decimal.handling.mode=string` | After somebody has changed the type of an amount and put it back, S1 blocks every run | `test_a_changed_type_blocks_until_it_is_put_back` |
 | At-least-once delivery | A killed Debezium leaves a hole | `test_debezium_killed_in_the_middle_of_a_source_transaction_costs_silver_nothing` |
 
 One case is not prevented here. If somebody moves the slot forward by hand while Debezium is stopped, Debezium logs a warning and streams on. The next run finds the loss, because S1 and S2 compare silver with Postgres. [ADR-0005](../adr/0005-the-stack-and-dev-up.md) has the experiment, and `test_a_source_transaction_that_never_reached_bronze_blocks_the_run` covers the effect.
